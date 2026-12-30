@@ -1,0 +1,45 @@
+compute: Vulkan Adreno (TM) 730 (Driver Build: 0c393b63cf, I94e2bd5684, 1746191168
+Date: 05/02/25
+Compiler Version: EV031.36.08.33
+Driver), type=2
+compute: request device
+compute: device ready
+compute: create shader (trace)
+compute: shader module 0xb400006fd5b86490
+compute: create pipeline (trace)
+compute: pipeline 0xb4000070d5b41860
+compute: buffer 575744 B
+compute: buffer handle 0xb400006ff5b474f0
+compute: buffer 16 B
+compute: buffer handle 0xb400006ff5b3cdc0
+compute: buffer 351200 B
+compute: buffer handle 0xb400006ff5c138c0
+compute: buffer 340064 B
+compute: buffer handle 0xb400006ff5c139b0
+compute: buffer 323552 B
+compute: buffer handle 0xb400006ff5b42630
+compute: buffer 2400 B
+compute: buffer handle 0xb400006ff5b663a0
+compute: buffer 16 B
+compute: buffer handle 0xb400006ff5b5e470
+compute: buffer 11059200 B
+compute: buffer handle 0xb400006ff5b42770
+compute: buffer 11059200 B
+compute: buffer handle 0xb400006ff5c135f0
+compute: buffer 512 B
+compute: buffer handle 0xb400006ff5b42130
+compute: dispatch 40x6x1 mask=511
+compute: dispatch done pass=0xb4000070d5b2d8a0
+compute: read rows=1 bytes=2949120+2949120
+compute: dispatch 40x12x1 mask=511
+compute: dispatch done pass=0xb4000070d5b30220
+compute: read rows=1 bytes=5898240+5898240
+compute: dispatch 40x5x1 mask=511
+compute: dispatch done pass=0xb4000070d5bc9260
+compute: read rows=1 bytes=2211840+2211840
+trace: wgpu 320x180, 1 spp, 3 strips, 3 batches (rows 36..96, spp 1..1, peak 139.5 ms), variant=18, DI=0 grids=0, buffers=23711904 B, pages=0 B, volume=0 B, geometry write=1014736 B, atlas write=16 B
+still: wrote /data/user/0/ai.antigem/files/home/projects/bloodshot/evidence/celadon-gpu-320x180.png at 00:00.950
+
+real	0m3.142s
+user	0m3.888s
+sys	0m0.408s

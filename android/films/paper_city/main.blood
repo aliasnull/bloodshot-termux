@@ -1,0 +1,278 @@
+/// Kagaz ka Shehar (Paper City) — a procedural 2.5D paper-diorama film, written and rendered
+/// entirely in Blood with Bloodshot. No voiceover, no stock assets. 120 s, 24 fps, 1920x1080.
+namespace bloodshot.paper_city
+
+priv const PC_NS: u64 = 1_000_000_000u64
+priv const PC_CUT1: f32 = 20.0
+priv const PC_CUT2: f32 = 46.6666667
+priv const PC_CUT3: f32 = 66.6666667
+priv const PC_CUT4: f32 = 93.3333333
+priv const PC_END: f32 = 120.0
+
+@derive(Copy)
+pub struct Rig { pub pad: f32 }
+
+// ── camera choreography (five long takes) ────────────────────────────────────────────────────
+priv fn mix_cam(a: Cam, b: Cam, u: f32) -> Cam {
+    let k = pease(u, 0.0, 1.0)
+    Cam {
+        px: a.px + (b.px - a.px) * k
+        py: a.py + (b.py - a.py) * k
+        pz: a.pz + (b.pz - a.pz) * k
+        tx: a.tx + (b.tx - a.tx) * k
+        ty: a.ty + (b.ty - a.ty) * k
+        tz: a.tz + (b.tz - a.tz) * k
+        fov: a.fov + (b.fov - a.fov) * k
+    }
+}
+
+priv fn cam_at(t: f32) -> Cam {
+    if t < PC_CUT1 {
+        // Take 1 — morning wide over the desk, slow push-in.
+        let a = Cam { px: -7.6, py: -14.6, pz: 6.9, tx: 0.1, ty: 0.5, tz: 1.95, fov: 31.0 }
+        let b = Cam { px: -4.0, py: -10.4, pz: 4.55, tx: 0.0, ty: 0.55, tz: 2.05, fov: 31.0 }
+        mix_cam(a, b, pseg(t, 0.0, PC_CUT1))
+    } else if t < PC_CUT2 {
+        // Take 2 — street-level glide right to left across the river front, panning with the crane.
+        let a = Cam { px: 5.2, py: -8.0, pz: 2.45, tx: -0.8, ty: 0.8, tz: 1.70, fov: 33.0 }
+        let b = Cam { px: -4.9, py: -7.2, pz: 2.55, tx: -2.4, ty: 0.95, tz: 1.80, fov: 33.0 }
+        mix_cam(a, b, pseg(t, PC_CUT1, PC_CUT2))
+    } else if t < PC_CUT3 {
+        // Take 3 — golden hour orbit around the clock tower.
+        let a = Cam { px: -3.5, py: -8.7, pz: 3.45, tx: 0.6, ty: 2.0, tz: 2.35, fov: 32.0 }
+        let b = Cam { px: 4.5, py: -8.5, pz: 3.05, tx: 1.1, ty: 2.25, tz: 2.45, fov: 32.0 }
+        mix_cam(a, b, pseg(t, PC_CUT2, PC_CUT3))
+    } else if t < PC_CUT4 {
+        // Take 4 — night at river level, drifting across the reflections under the paper moon.
+        let a = Cam { px: 3.9, py: -6.9, pz: 1.95, tx: 0.4, ty: 1.0, tz: 2.05, fov: 35.0 }
+        let b = Cam { px: -2.7, py: -8.3, pz: 2.30, tx: 0.2, ty: 1.5, tz: 2.25, fov: 35.0 }
+        mix_cam(a, b, pseg(t, PC_CUT3, PC_CUT4))
+    } else {
+        // Take 5 — dawn pull-back to the whole desk and the closing title.
+        let a = Cam { px: 1.9, py: -8.4, pz: 3.2, tx: 1.0, ty: -0.4, tz: 1.60, fov: 32.0 }
+        let b = Cam { px: -7.2, py: -15.4, pz: 7.15, tx: 0.35, ty: 0.2, tz: 2.12, fov: 30.5 }
+        mix_cam(a, b, pseg(t, PC_CUT4, 118.5))
+    }
+}
+
+// ── screen-space atmosphere: light shafts, dust motes, vignette ──────────────────────────────
+priv fn draw_atmosphere(mut st: bloodshot.Stage, t: f32, l: Light) {
+    // Drifting dust motes in the light.
+    let mote_a = 0.16 * (0.35 + 0.65 * l.day) + 0.22 * l.lamp
+    let dot = clin(1.0, 0.90, 0.74, 1.0)
+    for i in 0..20u64 {
+        let bx = phash(i, 801u64) * 960.0
+        let by = phash(i, 803u64) * 420.0 + 20.0
+        let dx = std.f32.sin(t * (0.12 + 0.08 * phash(i, 805u64)) + i.to_f32() * 1.7) * (18.0 + 26.0 * phash(i, 807u64))
+        let dy = std.f32.cos(t * (0.09 + 0.07 * phash(i, 809u64)) + i.to_f32() * 2.3) * (10.0 + 16.0 * phash(i, 811u64))
+        let tw = 0.45 + 0.55 * std.f32.sin(t * (0.7 + phash(i, 813u64)) + i.to_f32() * 1.1)
+        let r = 1.1 + 1.6 * phash(i, 815u64)
+        let x = bx + dx
+        let y = by + dy
+        let c = clin(dot.r, dot.g, dot.b, mote_a * tw)
+        st.fill_quad_gradient(
+            [ui.canvas.Pt.new(x - r, y - r), ui.canvas.Pt.new(x + r, y - r), ui.canvas.Pt.new(x + r, y + r), ui.canvas.Pt.new(x - r, y + r)],
+            [c, c, c, c],
+            1.0,
+        )
+    }
+    // Vignette.
+    let vd = clin(0.015, 0.018, 0.028, 0.42)
+    let vz = clin(0.015, 0.018, 0.028, 0.0)
+    st.fill_quad_gradient([ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(960.0, 0.0), ui.canvas.Pt.new(960.0, 120.0), ui.canvas.Pt.new(0.0, 120.0)], [vd, vd, vz, vz], 1.0)
+    st.fill_quad_gradient([ui.canvas.Pt.new(0.0, 420.0), ui.canvas.Pt.new(960.0, 420.0), ui.canvas.Pt.new(960.0, 540.0), ui.canvas.Pt.new(0.0, 540.0)], [vz, vz, vd, vd], 1.0)
+    st.fill_quad_gradient([ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(140.0, 0.0), ui.canvas.Pt.new(140.0, 540.0), ui.canvas.Pt.new(0.0, 540.0)], [vd, vz, vz, vd], 1.0)
+    st.fill_quad_gradient([ui.canvas.Pt.new(820.0, 0.0), ui.canvas.Pt.new(960.0, 0.0), ui.canvas.Pt.new(960.0, 540.0), ui.canvas.Pt.new(820.0, 540.0)], [vz, vd, vd, vz], 1.0)
+}
+
+// ── titles ───────────────────────────────────────────────────────────────────────────────────
+priv fn draw_titles(t: f32, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    let cream = rgb(255, 248, 236)
+    let top = penv(t, 2.6, 4.1, 15.4, 17.4)
+    let endv = penv(t, 108.4, 110.6, 118.2, 119.6)
+    let tagv = penv(t, 110.2, 111.8, 118.4, 119.6)
+    let crv = penv(t, 112.6, 114.0, 118.6, 119.6)
+    // Soft dark scrim behind the title blocks so they read over sky, tower and props.
+    // The scrim opens before the type reaches full alpha and lingers after it fades, so the
+    // subtitle never sits on a half-lit backdrop while it is still readable.
+    let sopen = penv(t, 2.2, 3.1, 15.8, 16.8)
+    let scrim = pmax(pmax(sopen, endv), pmax(tagv, crv));
+    if scrim > 0.004 {
+        let c0 = clin(0.02, 0.024, 0.038, 0.90 * scrim)
+        let c1 = clin(0.02, 0.024, 0.038, 0.0)
+        // Solid band behind the title lines, then a soft falloff into the picture.
+        stage.fill_quad_gradient(
+            [ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(960.0, 0.0), ui.canvas.Pt.new(960.0, 132.0), ui.canvas.Pt.new(0.0, 132.0)],
+            [c0, c0, c0, c0],
+            1.0,
+        )
+        stage.fill_quad_gradient(
+            [ui.canvas.Pt.new(0.0, 132.0), ui.canvas.Pt.new(960.0, 132.0), ui.canvas.Pt.new(960.0, 310.0), ui.canvas.Pt.new(0.0, 310.0)],
+            [c0, c0, c1, c1],
+            1.0,
+        )
+        stage.fill_quad_gradient(
+            [ui.canvas.Pt.new(0.0, 455.0), ui.canvas.Pt.new(960.0, 455.0), ui.canvas.Pt.new(960.0, 500.0), ui.canvas.Pt.new(0.0, 500.0)],
+            [c1, c1, c0, c0],
+            1.0,
+        )
+        stage.fill_quad_gradient(
+            [ui.canvas.Pt.new(0.0, 500.0), ui.canvas.Pt.new(960.0, 500.0), ui.canvas.Pt.new(960.0, 540.0), ui.canvas.Pt.new(0.0, 540.0)],
+            [c0, c0, c0, c0],
+            1.0,
+        )
+    }
+    if top > 0.004 {
+        let style = bloodshot.TypeStyle.new(50.0, ui.FACE_LIGHT, calpha(cream, top)).tracking(0.30)
+        let tw = style.width("PAPER CITY")
+        bloodshot.draw_text_styled(mut v, mut stage, "open_title", "PAPER CITY", bloodshot.StyledTextSpec {
+            x: 480.0 - tw * 0.5, y: 40.0, style
+        })
+        let sub = bloodshot.TypeStyle.new(11.5, ui.FACE_MEDIUM, calpha(rgb(238, 240, 248), top * 0.94)).tracking(0.46)
+        let sw = sub.width("WRITTEN, FOLDED AND SYNTHESIZED IN BLOOD  ·  BUILT ON TERMUX")
+        bloodshot.draw_text_styled(mut v, mut stage, "open_sub", "WRITTEN, FOLDED AND SYNTHESIZED IN BLOOD  ·  BUILT ON TERMUX", bloodshot.StyledTextSpec {
+            x: 480.0 - sw * 0.5, y: 88.0, style: sub
+        })
+    }
+    if endv > 0.004 {
+        let style = bloodshot.TypeStyle.new(52.0, ui.FACE_LIGHT, calpha(cream, endv)).tracking(0.30)
+        let tw = style.width("PAPER CITY")
+        bloodshot.draw_text_styled(mut v, mut stage, "end_title", "PAPER CITY", bloodshot.StyledTextSpec {
+            x: 480.0 - tw * 0.5, y: 28.0, style
+        })
+        let sub = bloodshot.TypeStyle.new(12.5, ui.FACE_MEDIUM, calpha(rgb(222, 230, 244), endv * 0.94)).tracking(0.48)
+        let sw = sub.width("WRITTEN, FOLDED AND SYNTHESIZED IN BLOOD")
+        bloodshot.draw_text_styled(mut v, mut stage, "end_sub", "WRITTEN, FOLDED AND SYNTHESIZED IN BLOOD", bloodshot.StyledTextSpec {
+            x: 480.0 - sw * 0.5, y: 80.0, style: sub
+        })
+    }
+    if tagv > 0.004 {
+        let tag = bloodshot.TypeStyle.new(11.0, ui.FACE_MEDIUM, calpha(rgb(240, 232, 214), tagv * 0.94)).tracking(0.40)
+        let gw = tag.width("BUILT AND RENDERED ON TERMUX WITH BLOODSHOT")
+        bloodshot.draw_text_styled(mut v, mut stage, "end_tag", "BUILT AND RENDERED ON TERMUX WITH BLOODSHOT", bloodshot.StyledTextSpec {
+            x: 480.0 - gw * 0.5, y: 104.0, style: tag
+        })
+    }
+    if crv > 0.004 {
+        let cr = bloodshot.TypeStyle.new(9.5, ui.FACE_MEDIUM, calpha(rgb(246, 234, 210), crv * 0.92)).tracking(0.44)
+        let cw = cr.width("BLOODSHOT  ·  BLOOD  ·  TERMUX  ·  2026")
+        bloodshot.draw_text_styled(mut v, mut stage, "end_credit", "BLOODSHOT  ·  BLOOD  ·  TERMUX  ·  2026", bloodshot.StyledTextSpec {
+            x: 480.0 - cw * 0.5, y: 506.0, style: cr
+        })
+    }
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let _ = r
+        let t = bloodshot.secs(sample.t_ns)
+        let l = light_at(t)
+        let cam = cam_at(t)
+        let vis = pease(t, 0.0, 1.4) * (1.0 - pease(t, 118.4, 119.8))
+        let root = v.style(ui.Style { bg: .Some(ui.Color.srgb(6u8, 7u8, 10u8, 1.0)) })
+        v.stack("root", ui.Box { style: root, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            draw_backdrop(mut stage, t, l)
+            let sc = Scene.new(cam, l, 960.0, 540.0)
+            add_desk(mut sc, t, l)
+            build_city(mut sc, t, l)
+            // Crane shadow on the city paper (or the desk as it lands).
+            if t > 100.0 {
+                add_crane_shadow(mut sc, t, 0.022, 0.9)
+            } else {
+                add_crane_shadow(mut sc, t, 0.434, 0.9)
+            }
+            draw_mobile(mut sc, t, l)
+            build_crane(mut sc, t, l)
+            add_desk_props(mut sc, t, l, cam)
+            sc.render(mut stage, 960.0, 540.0)
+            draw_atmosphere(mut stage, t, l)
+
+            // Canvas layer: hanging mobile threads and bunting string.
+            let g = bloodshot.place(mut v, "pc_strings_p", 0.0, 0.0, 960.0, 540.0)
+            v.canvas("pc_strings", ui.Size { w: 960.0, h: 540.0 }, { mut c, _ =>
+                draw_threads(mut c, t, cam, l)
+                draw_bunting_string(mut c, cam)
+            })
+            v.end(move g)
+
+            // Fade from black at the very start and to black at the very end.
+            if vis < 0.999 {
+                let a = pclamp01(1.0 - vis)
+                let blk = ui.Color.srgb(3u8, 3u8, 5u8, a)
+                stage.fill_quad_gradient(
+                    [ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(960.0, 0.0), ui.canvas.Pt.new(960.0, 540.0), ui.canvas.Pt.new(0.0, 540.0)],
+                    [blk, blk, blk, blk],
+                    1.0,
+                )
+            }
+            draw_titles(t, mut stage, mut v)
+        }
+    }
+}
+
+priv fn build_scene(path: Option<str>) -> bloodshot.Scene<Rig> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let fps = bloodshot.Fps(24u32)
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Desk")
+    seq.seek(bloodshot.frame_to_ns(480u64, fps))
+    let _ = seq.beat("City")
+    seq.seek(bloodshot.frame_to_ns(1120u64, fps))
+    let _ = seq.beat("Dusk")
+    seq.seek(bloodshot.frame_to_ns(1600u64, fps))
+    let _ = seq.beat("Night")
+    seq.seek(bloodshot.frame_to_ns(2240u64, fps))
+    let _ = seq.beat("Dawn")
+    let clips: Vec<bloodshot.AudioClip> = match path {
+        .Some(wav) => {
+            bloodshot.write_wav_i16(wav, render_audio())?
+            [bloodshot.AudioClip.single(wav)]
+        }
+        .None => []
+    }
+    bloodshot.Scene<Rig> {
+        title: "Paper City"
+        duration_ns: 120u64 * PC_NS
+        tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec {
+            fps
+            shutter_samples: bloodshot.SubSamples(1u8)
+            ..bloodshot.CanvasSpec.hd1080p60()
+        }
+        rig: Rig { pad: 0.0 }
+        auto_glide: true
+        cuts: [
+            bloodshot.frame_to_ns(480u64, fps)
+            bloodshot.frame_to_ns(1120u64, fps)
+            bloodshot.frame_to_ns(1600u64, fps)
+            bloodshot.frame_to_ns(2240u64, fps)
+        ]
+        audio: clips
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        if !opts.uses_audio() {
+            return bloodshot.run_scene_cli(build_scene(.None)?, opts)
+        }
+        let tmp_dir = std.sys.temp_dir()
+        let (pid, nonce) = std.sys.Fs.temp_seed("paper-city")
+        let wav = std.path.join_in(std.path.host_flavor(), tmp_dir, "bloodshot-paper-city-${pid}-${nonce}.wav")
+        defer { std.sys.Fs.remove(wav) ?? () }
+        bloodshot.run_scene_cli(build_scene(.Some(wav.clone()))?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("Paper City: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}

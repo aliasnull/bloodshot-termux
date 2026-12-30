@@ -1,0 +1,1019 @@
+/// Kagaz ka Shehar (Paper City) — a tiny 2.5D paper-diorama renderer for Bloodshot.
+/// Everything is projected in software (perspective camera), lit per face, depth-sorted
+/// back-to-front and drawn as Stage triangles — no 3D engine and no path tracer.
+namespace bloodshot.paper_city
+
+pub const D2R: f32 = 0.01745329
+
+// ── scalar helpers ───────────────────────────────────────────────────────────────────────────
+pub fn pmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn pmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+pub fn pclamp(x: f32, lo: f32, hi: f32) -> f32 { if !(x > lo) { lo } else if x > hi { hi } else { x } }
+pub fn pclamp01(x: f32) -> f32 { pclamp(x, 0.0, 1.0) }
+pub fn plerp(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+pub fn pseg(t: f32, a: f32, b: f32) -> f32 {
+    if b <= a {
+        if t >= b { return 1.0 } else { return 0.0 }
+    }
+    pclamp01((t - a) / (b - a))
+}
+pub fn psmooth(t: f32, a: f32, b: f32) -> f32 {
+    let x = pseg(t, a, b)
+    x * x * (3.0 - 2.0 * x)
+}
+pub fn pease(t: f32, a: f32, b: f32) -> f32 {
+    let x = pseg(t, a, b)
+    x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+}
+pub fn penv(t: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { pease(t, a, b) * (1.0 - pease(t, c, d)) }
+
+pub fn phash(i: u64, salt: u64) -> f32 {
+    let x = (i.wrapping_mul(0x9E3779B97F4A7C15u64) ^ salt.wrapping_mul(0xBF58476D1CE4E5B9u64)).wrapping_add(0x94D049BB133111EBu64)
+    let y = (x ^ (x >> 30)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let z = (y ^ (y >> 27)).wrapping_mul(0x94D049BB133111EBu64)
+    let w = (z ^ (z >> 31)) >> 40
+    w.to_f32() / 16777216.0
+}
+pub fn phash_range(i: u64, salt: u64, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * phash(i, salt) }
+
+// ── colours (linear ui.Color) ────────────────────────────────────────────────────────────────
+pub fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+pub fn rgba(r: u8, g: u8, b: u8, a: f32) -> ui.Color { ui.Color.srgb(r, g, b, a) }
+pub fn cmix(a: ui.Color, b: ui.Color, u: f32) -> ui.Color {
+    let t = pclamp01(u)
+    ui.Color {
+        r: a.r + (b.r - a.r) * t
+        g: a.g + (b.g - a.g) * t
+        b: a.b + (b.b - a.b) * t
+        a: a.a + (b.a - a.a) * t
+    }
+}
+pub fn cscale(c: ui.Color, k: f32) -> ui.Color {
+    ui.Color { r: pclamp01(c.r * k), g: pclamp01(c.g * k), b: pclamp01(c.b * k), a: c.a }
+}
+pub fn calpha(c: ui.Color, a: f32) -> ui.Color { ui.Color { r: c.r, g: c.g, b: c.b, a: a } }
+pub fn clin(r: f32, g: f32, b: f32, a: f32) -> ui.Color { ui.Color { r: r, g: g, b: b, a: a } }
+pub fn cadd(a: ui.Color, b: ui.Color) -> ui.Color { ui.Color { r: a.r + b.r, g: a.g + b.g, b: a.b + b.b, a: a.a + b.a } }
+pub fn cmul(a: ui.Color, k: f32) -> ui.Color { ui.Color { r: a.r * k, g: a.g * k, b: a.b * k, a: a.a * k } }
+
+// ── vectors ──────────────────────────────────────────────────────────────────────────────────
+@derive(Copy)
+pub struct V3 { pub x: f32, pub y: f32, pub z: f32 }
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+pub fn vadd(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn vsub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn vmul(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+pub fn vdot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn vcross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+pub fn vlen(a: V3) -> f32 { std.f32.sqrt(vdot(a, a)) }
+pub fn vnorm(a: V3) -> V3 {
+    let l = vlen(a)
+    if l > 1e-6 { vmul(a, 1.0 / l) } else { v3(0.0, 0.0, 1.0) }
+}
+pub fn vlerp(a: V3, b: V3, u: f32) -> V3 { v3(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, a.z + (b.z - a.z) * u) }
+
+pub fn rot_xy(x: f32, y: f32, yaw: f32) -> (f32, f32) {
+    let c = std.f32.cos(yaw)
+    let s = std.f32.sin(yaw)
+    (x * c - y * s, x * s + y * c)
+}
+pub fn rotzx(lx: f32, ly: f32, cx: f32, cy: f32, yaw: f32, z: f32) -> V3 {
+    let (rx, ry) = rot_xy(lx, ly, yaw)
+    v3(cx + rx, cy + ry, z)
+}
+
+// ── camera ───────────────────────────────────────────────────────────────────────────────────
+@derive(Copy)
+pub struct Cam { pub px: f32, pub py: f32, pub pz: f32, pub tx: f32, pub ty: f32, pub tz: f32, pub fov: f32 }
+
+pub struct Basis {
+    pub pos: V3
+    pub right: V3
+    pub up: V3
+    pub fwd: V3
+    pub focal: f32
+    pub cx: f32
+    pub cy: f32
+}
+pub fn cam_basis(c: Cam, w: f32, h: f32) -> Basis {
+    let pos = v3(c.px, c.py, c.pz)
+    let tgt = v3(c.tx, c.ty, c.tz)
+    let fwd = vnorm(vsub(tgt, pos))
+    let right = vnorm(vcross(fwd, v3(0.0, 0.0, 1.0)))
+    let up = vcross(right, fwd)
+    let a = c.fov * 0.5 * D2R
+    let focal = (h * 0.5) * std.f32.cos(a) / std.f32.sin(a)
+    Basis { pos, right, up, fwd, focal, cx: w * 0.5, cy: h * 0.5 }
+}
+
+@derive(Copy)
+pub struct Proj { pub x: f32, pub y: f32, pub z: f32, pub ok: bool }
+pub fn project(b: Basis, p: V3) -> Proj {
+    let dx = p.x - b.pos.x
+    let dy = p.y - b.pos.y
+    let dz = p.z - b.pos.z
+    let vz = dx * b.fwd.x + dy * b.fwd.y + dz * b.fwd.z
+    if vz < 0.22 { return Proj { x: 0.0, y: 0.0, z: vz, ok: false } }
+    let vx = dx * b.right.x + dy * b.right.y + dz * b.right.z
+    let vy = dx * b.up.x + dy * b.up.y + dz * b.up.z
+    let k = b.focal / vz
+    Proj { x: b.cx + vx * k, y: b.cy - vy * k, z: vz, ok: true }
+}
+
+// ── lighting ─────────────────────────────────────────────────────────────────────────────────
+/// Key/fill/ambient rig. `key`, `fill`, `sky`, `ground` hold raw linear multipliers.
+@derive(Copy)
+pub struct Light {
+    pub key_dir: V3
+    pub key: ui.Color
+    pub fill_dir: V3
+    pub fill: ui.Color
+    pub sky: ui.Color
+    pub ground: ui.Color
+    pub lamp: f32
+    pub night: f32
+    pub day: f32
+    pub shadow: ui.Color
+    /// Film time in seconds (drives animated normal maps such as water ripples).
+    pub time: f32 = 0.0
+}
+
+pub fn shade_vert(base: ui.Color, n: V3, l: Light, ao: f32) -> ui.Color {
+    let hk = pmax(0.0, vdot(n, l.key_dir))
+    let hf = pmax(0.0, vdot(n, l.fill_dir))
+    let hemi = 0.5 + 0.5 * n.z
+    let ar = l.ground.r + (l.sky.r - l.ground.r) * hemi
+    let ag = l.ground.g + (l.sky.g - l.ground.g) * hemi
+    let ab = l.ground.b + (l.sky.b - l.ground.b) * hemi
+    let kr = ar + l.key.r * hk + l.fill.r * hf
+    let kg = ag + l.key.g * hk + l.fill.g * hf
+    let kb = ab + l.key.b * hk + l.fill.b * hf
+    ui.Color {
+        r: pclamp01(base.r * kr * ao)
+        g: pclamp01(base.g * kg * ao)
+        b: pclamp01(base.b * kb * ao)
+        a: base.a
+    }
+}
+
+// ── PBR materials & procedural normal maps ───────────────────────────────────────────────────
+/// PBR material: roughness (0 mirror … 1 matte), metalness (0 dielectric … 1 metal), `kind`
+/// selects the procedural normal-map pattern (see `nmap_h`), `seed` varies the pattern.
+@derive(Copy)
+pub struct Mat { pub rough: f32, pub metal: f32, pub kind: u8, pub seed: u64 }
+
+pub fn mat_paper() -> Mat { Mat { rough: 0.86, metal: 0.0, kind: 0u8, seed: 0u64 } }
+pub fn mat_plaster() -> Mat { Mat { rough: 0.88, metal: 0.0, kind: 1u8, seed: 0u64 } }
+pub fn mat_brick() -> Mat { Mat { rough: 0.82, metal: 0.0, kind: 2u8, seed: 0u64 } }
+pub fn mat_siding() -> Mat { Mat { rough: 0.72, metal: 0.0, kind: 3u8, seed: 0u64 } }
+pub fn mat_roof() -> Mat { Mat { rough: 0.44, metal: 0.04, kind: 4u8, seed: 0u64 } }
+pub fn mat_water() -> Mat { Mat { rough: 0.05, metal: 0.0, kind: 5u8, seed: 0u64 } }
+pub fn mat_foliage() -> Mat { Mat { rough: 0.90, metal: 0.0, kind: 6u8, seed: 0u64 } }
+pub fn mat_asphalt() -> Mat { Mat { rough: 0.68, metal: 0.0, kind: 7u8, seed: 0u64 } }
+pub fn mat_metal() -> Mat { Mat { rough: 0.36, metal: 0.88, kind: 8u8, seed: 0u64 } }
+pub fn mat_brass() -> Mat { Mat { rough: 0.22, metal: 1.0, kind: 8u8, seed: 0u64 } }
+pub fn mat_glass() -> Mat { Mat { rough: 0.05, metal: 0.0, kind: 9u8, seed: 0u64 } }
+pub fn mat_wood() -> Mat { Mat { rough: 0.52, metal: 0.0, kind: 10u8, seed: 0u64 } }
+pub fn mat_stone() -> Mat { Mat { rough: 0.78, metal: 0.0, kind: 11u8, seed: 0u64 } }
+pub fn mat_seed(m: Mat, s: u64) -> Mat { Mat { rough: m.rough, metal: m.metal, kind: m.kind, seed: s } }
+
+priv fn fract1(x: f32) -> f32 { x - std.f32.floor(x) }
+
+/// Procedural height field (the "normal map" texel) for material `m` at surface coords (u, v).
+pub fn nmap_h(m: Mat, u: f32, v: f32, t: f32) -> f32 {
+    let s = (m.seed % 97u64).to_f32() * 0.37
+    let k = m.kind
+    if k == 2u8 {
+        // Brick / stone courses: staggered blocks with recessed mortar joints.
+        let row = std.f32.floor(v / 0.115)
+        let fv = v / 0.115 - row
+        let ub = u + row * 0.135
+        let fu = fract1(ub / 0.27)
+        let bx = pmin(psmooth(fu, 0.0, 0.10), 1.0 - psmooth(fu, 0.90, 1.0))
+        let by = pmin(psmooth(fv, 0.0, 0.12), 1.0 - psmooth(fv, 0.88, 1.0))
+        bx * by
+    } else if k == 3u8 {
+        // Clapboard / siding: overlapping horizontal boards with grain.
+        let row = std.f32.floor(v / 0.085)
+        let fv = v / 0.085 - row
+        fv * 0.85 + 0.06 * std.f32.sin(u * 9.0 + row * 2.3 + s) * std.f32.sin(v * 28.0 + s)
+    } else if k == 4u8 {
+        // Roof shingles / scalloped tiles laid in staggered rows.
+        let row = std.f32.floor(v / 0.095)
+        let fv = v / 0.095 - row
+        let fu = fract1((u + row * 0.06) / 0.15)
+        fv * 0.75 + 0.30 * (1.0 - std.f32.abs(fu * 2.0 - 1.0)) - 0.10 * psmooth(fv, 0.86, 1.0)
+    } else if k == 5u8 {
+        // Water: crossing ripple trains animated by film time.
+        std.f32.sin(u * 3.4 + v * 1.9 + t * 2.0) * 0.5 + std.f32.sin(u * 6.1 - v * 3.3 - t * 1.5) * 0.34 + std.f32.sin(v * 4.7 + u * 1.1 + t * 2.7) * 0.26
+    } else if k == 6u8 {
+        // Foliage: dense leafy clumps.
+        std.f32.sin(u * 23.0 + s) * std.f32.sin(v * 19.0 + s * 1.7) + 0.5 * std.f32.sin(u * 41.0 - v * 37.0 + s * 0.3)
+    } else if k == 7u8 {
+        // Asphalt: fine aggregate grit over broad undulation.
+        std.f32.sin(u * 47.0 + v * 13.0 + s) * 0.45 + std.f32.sin(v * 53.0 - u * 17.0 + s * 1.3) * 0.35 + std.f32.sin(u * 7.0 + v * 5.0 + s) * 0.35
+    } else if k == 8u8 {
+        // Brushed metal.
+        std.f32.sin(u * 70.0 + v * 4.0 + s) * 0.4 + std.f32.sin(v * 90.0 + s * 2.0) * 0.2
+    } else if k == 9u8 {
+        // Old drawn glass: faint hand-made waviness.
+        std.f32.sin(u * 4.1 + v * 1.3 + s) * std.f32.sin(v * 3.7 - u * 1.7 + s) * 0.6
+    } else if k == 10u8 {
+        // Wood: long grain streaks along u with plank seams across v.
+        let row = std.f32.floor(v / 0.17)
+        let fv = v / 0.17 - row
+        let seam = psmooth(fv, 0.0, 0.05) * (1.0 - psmooth(fv, 0.95, 1.0))
+        std.f32.sin(u * 2.1 + std.f32.sin(v * 8.0 + row * 3.7 + s) * 1.8) * std.f32.sin(v * 31.0 + row * 2.1 + s) * 0.55 - seam * 0.5
+    } else if k == 11u8 {
+        // Cut stone / masonry: soft chiselled facets.
+        std.f32.sin(u * 6.3 + v * 5.1 + s) * 0.4 + std.f32.sin(u * 15.0 - v * 13.0 + s * 1.7) * 0.25 + std.f32.sin(v * 9.0 + s * 0.6) * 0.2
+    } else if k == 1u8 {
+        // Plaster: trowel swells and pinholes.
+        std.f32.sin(u * 10.0 + s) * 0.35 + std.f32.sin(v * 8.0 + u * 4.0 + s * 1.4) * 0.3 + std.f32.sin(u * 26.0 + v * 21.0 + s * 0.5) * 0.14
+    } else {
+        // Paper: soft creases and fibres.
+        std.f32.sin(u * 5.3 + v * 1.7 + s) * 0.45 + std.f32.sin(v * 4.6 - u * 1.2 + s * 1.3) * 0.35 + std.f32.sin(u * 14.0 + v * 12.0 + s * 0.7) * 0.18
+    }
+}
+
+/// Tangent-space normal mapping: perturbs the geometric normal `ng` at point `p` with the
+/// material's procedural normal map. Returns (perturbed normal, cavity occlusion 0..1).
+pub fn nmap_eval(ng: V3, p: V3, m: Mat, t: f32) -> (V3, f32) {
+    let vertical = std.f32.abs(ng.z) < 0.75
+    let tan = if vertical { vnorm(v3(-ng.y, ng.x, 0.0)) } else { v3(1.0, 0.0, 0.0) }
+    let bit = vnorm(vcross(ng, tan))
+    let u = vdot(p, tan)
+    let v = vdot(p, bit)
+    let e = 0.014
+    let h0 = nmap_h(m, u, v, t)
+    let du = (nmap_h(m, u + e, v, t) - h0) / e
+    let dv = (nmap_h(m, u, v + e, t) - h0) / e
+    let k = m.kind
+    let strength = if k == 5u8 { 0.16 } else if k == 4u8 || k == 2u8 { 0.060 } else if k == 3u8 { 0.042 } else if k == 10u8 { 0.050 } else if k == 7u8 { 0.016 } else if k == 6u8 { 0.022 } else if k == 8u8 { 0.012 } else { 0.022 }
+    let n = vnorm(vsub(vsub(ng, vmul(tan, du * strength)), vmul(bit, dv * strength)))
+    let cav = 0.82 + 0.18 * pclamp01(h0 * 0.5 + 0.5)
+    (n, cav)
+}
+
+// ── procedural HDRI environment ──────────────────────────────────────────────────────────────
+/// Lat-long HDRI sky dome (linear radiance from direction `d`): zenith-to-horizon gradient, warm
+/// horizon band, sun disc + halo along `Light.key_dir` (broadened by `rough`), ground bounce.
+pub fn hdri_env(d: V3, l: Light, rough: f32) -> ui.Color {
+    let dn = vnorm(d)
+    let up = pclamp(dn.z, -1.0, 1.0)
+    let hh = pmax(0.0, up)
+    let band = 1.0 - hh
+    let band2 = band * band
+    let zen = cmul(l.sky, 1.32)
+    let sunf = pclamp01(l.day)
+    let hor = cadd(cmul(l.sky, 0.82), cmul(l.key, 0.20 * sunf))
+    let sky_c = cmix(zen, hor, band2)
+    let grd = cmul(l.ground, 1.15)
+    let base = if up >= 0.0 { sky_c } else { cmix(sky_c, grd, pclamp01(-up * 2.2)) }
+    let cs = pmax(0.0, vdot(dn, l.key_dir))
+    let c2 = cs * cs
+    let c4 = c2 * c2
+    let c16 = c4 * c4
+    let c64 = c16 * c16
+    let c256 = c64 * c64
+    let c1024 = c256 * c256
+    let r = pclamp01(rough)
+    let sharp = c1024 * (1.0 - r) + c64 * (r * (1.0 - r)) + c16 * (r * r * 0.5)
+    let halo = c4 * 0.10 + c2 * 0.03
+    cadd(base, cmul(l.key, (sharp * 3.6 + halo) * sunf))
+}
+
+/// Diffuse irradiance from the HDRI dome (cosine-weighted): sky/horizon/ground hemispheres plus
+/// a broad forward-scattering lobe toward the sun.
+pub fn hdri_irr(n: V3, l: Light) -> ui.Color {
+    let hemi = pclamp01(0.5 + 0.5 * n.z)
+    let sunf = pclamp01(l.day)
+    let horiz = cadd(cmul(l.sky, 0.78), cmul(l.key, 0.15 * sunf))
+    let sky_c = cmix(horiz, cmul(l.sky, 1.30), hemi)
+    let grd = cmul(l.ground, 1.08)
+    let band = 1.0 - std.f32.abs(n.z)
+    let band2 = band * band
+    let base = cmix(grd, sky_c, psmooth(n.z, -0.30, 0.30))
+    let base2 = cadd(base, cmul(cmul(l.key, 0.10 * sunf), band2))
+    let cs = pmax(0.0, vdot(n, l.key_dir))
+    let c2 = cs * cs
+    cadd(base2, cmul(l.key, (0.22 * cs + 0.18 * c2) * sunf))
+}
+
+/// Physically-based vertex shader: GGX/Cook-Torrance direct specular + Lambert diffuse against the
+/// key light, HDRI diffuse irradiance + roughness-filtered HDRI reflection with Schlick Fresnel,
+/// normal-mapped normal (`nmap_eval`) and combined cavity / ambient occlusion.
+pub fn shade_pbr(base: ui.Color, ng: V3, p: V3, cam: V3, l: Light, ao: f32, m: Mat) -> ui.Color {
+    let (n, cav) = nmap_eval(ng, p, m, l.time)
+    let v = vnorm(vsub(cam, p))
+    let ndv = pmax(vdot(n, v), 0.001)
+    let occ = pclamp01(ao * cav)
+    let occ_s = occ * (0.62 + 0.38 * cav)
+    let metal = pclamp01(m.metal)
+    let rough = pclamp(m.rough, 0.04, 1.0)
+    // F0: dielectric 0.04, metals take their albedo as specular colour.
+    let f0r = 0.04 + (base.r - 0.04) * metal
+    let f0g = 0.04 + (base.g - 0.04) * metal
+    let f0b = 0.04 + (base.b - 0.04) * metal
+    let kd_r = base.r * (1.0 - metal)
+    let kd_g = base.g * (1.0 - metal)
+    let kd_b = base.b * (1.0 - metal)
+    // Wrapped diffuse keeps foliage and paper from crushing to black on the terminator.
+    let wrap = if m.kind == 6u8 { 0.32 } else if m.kind == 0u8 || m.kind == 11u8 { 0.08 } else { 0.0 }
+    let ndl0 = vdot(n, l.key_dir)
+    let ndl = pclamp01((ndl0 + wrap) / (1.0 + wrap))
+    let ndc = pmax(ndl0, 0.0)
+    let ndf0 = vdot(n, l.fill_dir)
+    let ndf = pclamp01((ndf0 + wrap) / (1.0 + wrap))
+    // GGX specular for the key light (sun / lamp).
+    let alpha = pmax(rough * rough, 0.0025)
+    let a2 = alpha * alpha
+    let hv = vnorm(vadd(v, l.key_dir))
+    let ndh = pmax(vdot(n, hv), 0.0)
+    let vdh = pmax(vdot(v, hv), 0.0)
+    let dd = ndh * ndh * (a2 - 1.0) + 1.0
+    let dspec = a2 / (3.14159265 * dd * dd + 1e-5)
+    let kk = alpha * 0.5
+    let gv = ndv / (ndv * (1.0 - kk) + kk)
+    let gl = ndc / (ndc * (1.0 - kk) + kk + 1e-5)
+    let vis = gv * gl / (4.0 * ndc * ndv + 1e-4)
+    let fx = 1.0 - vdh
+    let fx2 = fx * fx
+    let fx5 = fx2 * fx2 * fx
+    let fr = f0r + (1.0 - f0r) * fx5
+    let fg = f0g + (1.0 - f0g) * fx5
+    let fb = f0b + (1.0 - f0b) * fx5
+    let spec_k = dspec * vis * ndc
+    // Direct diffuse + specular (key and fill).
+    let dc = 1.0 - 0.35 * (1.0 - occ)
+    let dir_r = (kd_r * l.key.r * ndl + fr * l.key.r * spec_k) * dc + kd_r * l.fill.r * ndf * 0.55 * occ
+    let dir_g = (kd_g * l.key.g * ndl + fg * l.key.g * spec_k) * dc + kd_g * l.fill.g * ndf * 0.55 * occ
+    let dir_b = (kd_b * l.key.b * ndl + fb * l.key.b * spec_k) * dc + kd_b * l.fill.b * ndf * 0.55 * occ
+    let _ = (ndl0, ndf0)
+    // HDRI ambient: diffuse irradiance + roughness-filtered reflection with Fresnel.
+    let irr = hdri_irr(n, l)
+    let rdir = vsub(vmul(n, 2.0 * ndv), v)
+    let envs = hdri_env(rdir, l, rough)
+    let ex = 1.0 - ndv
+    let ex2 = ex * ex
+    let ex5 = ex2 * ex2 * ex
+    let er = f0r + (pmax(1.0 - rough, f0r) - f0r) * ex5
+    let eg = f0g + (pmax(1.0 - rough, f0g) - f0g) * ex5
+    let eb = f0b + (pmax(1.0 - rough, f0b) - f0b) * ex5
+    let spec_scale = (1.0 - rough * 0.72) * occ_s
+    ui.Color {
+        r: pclamp01(dir_r + kd_r * irr.r * occ + envs.r * er * spec_scale)
+        g: pclamp01(dir_g + kd_g * irr.g * occ + envs.g * eg * spec_scale)
+        b: pclamp01(dir_b + kd_b * irr.b * occ + envs.b * eb * spec_scale)
+        a: base.a
+    }
+}
+
+// ── polygons & scene ─────────────────────────────────────────────────────────────────────────
+@derive(Copy)
+pub struct Poly {
+    pub p0: V3
+    pub p1: V3
+    pub p2: V3
+    pub p3: V3
+    pub c0: ui.Color
+    pub c1: ui.Color
+    pub c2: ui.Color
+    pub c3: ui.Color
+    pub n: V3
+    pub depth: f32
+    pub layer: u16
+    pub seq: u32
+    pub cull: u8
+}
+
+pub struct Scene {
+    pub polys: Vec<Poly>
+    pub basis: Basis
+    pub light: Light
+    pub seq: u32
+}
+
+pub fn Scene.new(cam: Cam, light: Light, w: f32, h: f32) -> Scene {
+    Scene { polys: Vec.with_capacity(2600), basis: cam_basis(cam, w, h), light, seq: 1u32 }
+}
+
+pub fn Scene.view_depth(sc: Scene, p: V3) -> f32 {
+    let b = sc.basis
+    (p.x - b.pos.x) * b.fwd.x + (p.y - b.pos.y) * b.fwd.y + (p.z - b.pos.z) * b.fwd.z
+}
+
+/// Low-level push with explicit corner colours and depth.
+pub fn Scene.push_poly(
+    mut sc: Scene, layer: u16, p0: V3, p1: V3, p2: V3, p3: V3,
+    c0: ui.Color, c1: ui.Color, c2: ui.Color, c3: ui.Color,
+    depth: f32, n: V3, cull: u8,
+) {
+    sc.polys.push(Poly {
+        p0, p1, p2, p3, c0, c1, c2, c3, n, depth, layer, seq: sc.seq, cull
+    })
+    sc.seq += 1u32
+}
+
+/// Shaded flat/solid quad/decoration (no lighting, explicit colours, no backface cull).
+pub fn Scene.flat(
+    mut sc: Scene, layer: u16, p0: V3, p1: V3, p2: V3, p3: V3,
+    c0: ui.Color, c1: ui.Color, c2: ui.Color, c3: ui.Color,
+) {
+    let cx = (p0.x + p1.x + p2.x + p3.x) * 0.25
+    let cy = (p0.y + p1.y + p2.y + p3.y) * 0.25
+    let cz = (p0.z + p1.z + p2.z + p3.z) * 0.25
+    let d = sc.view_depth(v3(cx, cy, cz))
+    sc.push_poly(layer, p0, p1, p2, p3, c0, c1, c2, c3, d, v3(0.0, -1.0, 0.0), 0u8)
+}
+pub fn Scene.flat_d(
+    mut sc: Scene, layer: u16, p0: V3, p1: V3, p2: V3, p3: V3,
+    c0: ui.Color, c1: ui.Color, c2: ui.Color, c3: ui.Color, depth: f32,
+) {
+    sc.push_poly(layer, p0, p1, p2, p3, c0, c1, c2, c3, depth, v3(0.0, -1.0, 0.0), 0u8)
+}
+
+/// Shaded quad face. `ao_bot` darkens the lower edge of vertical faces (paper base occlusion);
+/// `ao_top` darkens the upper edge (eave / cornice occlusion). `mat` selects the PBR material.
+pub fn Scene.face(
+    mut sc: Scene, layer: u16, base: ui.Color, n: V3,
+    p0: V3, p1: V3, p2: V3, p3: V3, ao_bot: f32, cull: u8, mat: Mat = mat_paper(), ao_top: f32 = 1.0,
+) {
+    let cx = (p0.x + p1.x + p2.x + p3.x) * 0.25
+    let cy = (p0.y + p1.y + p2.y + p3.y) * 0.25
+    let cz = (p0.z + p1.z + p2.z + p3.z) * 0.25
+    let d = sc.view_depth(v3(cx, cy, cz))
+    sc.face_d(layer, base, n, p0, p1, p2, p3, ao_bot, cull, d, mat, ao_top)
+}
+
+pub fn Scene.face_d(
+    mut sc: Scene, layer: u16, base: ui.Color, n: V3,
+    p0: V3, p1: V3, p2: V3, p3: V3, ao_bot: f32, cull: u8, depth: f32,
+    mat: Mat = mat_paper(), ao_top: f32 = 1.0,
+) {
+    let l = sc.light
+    let cam = sc.basis.pos
+    // Subtle paper-batch tone variation per face.
+    let tone = 0.955 + 0.09 * phash(((p0.x * 37.0 + p0.y * 53.0 + p0.z * 71.0).abs() * 13.0).to_u64(), 911u64)
+    let b = ui.Color { r: base.r * tone, g: base.g * tone, b: base.b * tone, a: base.a }
+    let zmin = pmin(pmin(p0.z, p1.z), pmin(p2.z, p3.z))
+    let zmax = pmax(pmax(p0.z, p1.z), pmax(p2.z, p3.z))
+    let span = zmax - zmin
+    let h0 = if span > 1e-4 { (p0.z - zmin) / span } else { 1.0 }
+    let h1 = if span > 1e-4 { (p1.z - zmin) / span } else { 1.0 }
+    let h2 = if span > 1e-4 { (p2.z - zmin) / span } else { 1.0 }
+    let h3 = if span > 1e-4 { (p3.z - zmin) / span } else { 1.0 }
+    let a0 = (ao_bot + (1.0 - ao_bot) * h0) * (1.0 - (1.0 - ao_top) * (1.0 - h0))
+    let a1 = (ao_bot + (1.0 - ao_bot) * h1) * (1.0 - (1.0 - ao_top) * (1.0 - h1))
+    let a2 = (ao_bot + (1.0 - ao_bot) * h2) * (1.0 - (1.0 - ao_top) * (1.0 - h2))
+    let a3 = (ao_bot + (1.0 - ao_bot) * h3) * (1.0 - (1.0 - ao_top) * (1.0 - h3))
+    let c0 = shade_pbr(b, n, p0, cam, l, a0, mat)
+    let c1 = shade_pbr(b, n, p1, cam, l, a1, mat)
+    let c2 = shade_pbr(b, n, p2, cam, l, a2, mat)
+    let c3 = shade_pbr(b, n, p3, cam, l, a3, mat)
+    sc.push_poly(layer, p0, p1, p2, p3, c0, c1, c2, c3, depth, n, cull)
+}
+
+pub fn Scene.tri(
+    mut sc: Scene, layer: u16, base: ui.Color, n: V3,
+    p0: V3, p1: V3, p2: V3, ao_bot: f32, cull: u8, mat: Mat = mat_paper(),
+) {
+    sc.face(layer, base, n, p0, p1, p2, p2, ao_bot, cull, mat)
+}
+pub fn Scene.tri_d(
+    mut sc: Scene, layer: u16, base: ui.Color, n: V3,
+    p0: V3, p1: V3, p2: V3, ao_bot: f32, cull: u8, depth: f32, mat: Mat = mat_paper(),
+) {
+    sc.face_d(layer, base, n, p0, p1, p2, p2, ao_bot, cull, depth, mat)
+}
+
+/// Emissive / shaded-mix face: `e` (0..1) blends from lit base to a flat glow colour.
+pub fn Scene.face_emissive(
+    mut sc: Scene, layer: u16, base: ui.Color, glow: ui.Color, e: f32, n: V3,
+    p0: V3, p1: V3, p2: V3, p3: V3, depth: f32, mat: Mat = mat_paper(),
+) {
+    let l = sc.light
+    let cam = sc.basis.pos
+    let ctr = v3((p0.x + p1.x + p2.x + p3.x) * 0.25, (p0.y + p1.y + p2.y + p3.y) * 0.25, (p0.z + p1.z + p2.z + p3.z) * 0.25)
+    let c = shade_pbr(base, n, ctr, cam, l, 1.0, mat)
+    let c0 = cmix(c, glow, pclamp01(e))
+    let c1 = cmix(c, glow, pclamp01(e))
+    let c2 = cmix(c, glow, pclamp01(e))
+    let c3 = cmix(c, glow, pclamp01(e))
+    sc.push_poly(layer, p0, p1, p2, p3, c0, c1, c2, c3, depth, n, 0u8)
+}
+
+/// Shaded wall quad with a paper-sheet tone gradient (left edge → right edge), base AO and eave AO.
+pub fn Scene.wall(
+    mut sc: Scene, layer: u16, base: ui.Color, n: V3,
+    p0: V3, p1: V3, p2: V3, p3: V3, ao_bot: f32, cull: u8, depth: f32, seed: u64,
+    mat: Mat = mat_paper(), ao_top: f32 = 1.0,
+) {
+    let l = sc.light
+    let cam = sc.basis.pos
+    let tl = 0.95 + 0.08 * phash(seed, 921u64)
+    let tr = 0.95 + 0.08 * phash(seed, 923u64)
+    let zmin = pmin(pmin(p0.z, p1.z), pmin(p2.z, p3.z))
+    let zmax = pmax(pmax(p0.z, p1.z), pmax(p2.z, p3.z))
+    let span = zmax - zmin
+    let h0 = if span > 1e-4 { (p0.z - zmin) / span } else { 1.0 }
+    let h1 = if span > 1e-4 { (p1.z - zmin) / span } else { 1.0 }
+    let h2 = if span > 1e-4 { (p2.z - zmin) / span } else { 1.0 }
+    let h3 = if span > 1e-4 { (p3.z - zmin) / span } else { 1.0 }
+    let a0 = (ao_bot + (1.0 - ao_bot) * h0) * (1.0 - (1.0 - ao_top) * (1.0 - h0))
+    let a1 = (ao_bot + (1.0 - ao_bot) * h1) * (1.0 - (1.0 - ao_top) * (1.0 - h1))
+    let a2 = (ao_bot + (1.0 - ao_bot) * h2) * (1.0 - (1.0 - ao_top) * (1.0 - h2))
+    let a3 = (ao_bot + (1.0 - ao_bot) * h3) * (1.0 - (1.0 - ao_top) * (1.0 - h3))
+    let bl = cscale(base, tl)
+    let br = cscale(base, tr)
+    let c0 = shade_pbr(bl, n, p0, cam, l, a0, mat)
+    let c1 = shade_pbr(br, n, p1, cam, l, a1, mat)
+    let c2 = shade_pbr(br, n, p2, cam, l, a2, mat)
+    let c3 = shade_pbr(bl, n, p3, cam, l, a3, mat)
+    sc.push_poly(layer, p0, p1, p2, p3, c0, c1, c2, c3, depth, n, cull)
+}
+
+/// Vertical-gradient face (window glass, door leaf): shaded `base_top/base_bot` blended toward
+/// `glow_top/glow_bot` by `e_top/e_bot` (0..1). Corners: bl, br, tr, tl.
+pub fn Scene.quad_glow(
+    mut sc: Scene, layer: u16, base_top: ui.Color, base_bot: ui.Color,
+    glow_top: ui.Color, glow_bot: ui.Color, e_top: f32, e_bot: f32, n: V3,
+    bl: V3, br: V3, tr: V3, tl: V3, depth: f32, mat: Mat = mat_glass(),
+) {
+    let l = sc.light
+    let cam = sc.basis.pos
+    let st = shade_pbr(base_top, n, tr, cam, l, 1.0, mat)
+    let sb = shade_pbr(base_bot, n, bl, cam, l, 1.0, mat)
+    let ct = cmix(st, glow_top, pclamp01(e_top))
+    let cb = cmix(sb, glow_bot, pclamp01(e_bot))
+    sc.push_poly(layer, bl, br, tr, tl, cb, cb, ct, ct, depth, n, 0u8)
+}
+
+/// Camera-facing soft radial glow (lamp halo): `segs` quads, centre alpha → rim zero.
+pub fn add_billboard_glow(
+    mut sc: Scene, layer: u16, ctr: V3, radius: f32, col: ui.Color, segs: u64,
+) {
+    let b = sc.basis
+    let c0 = clin(col.r, col.g, col.b, col.a)
+    let c1 = clin(col.r, col.g, col.b, 0.0)
+    let d = sc.view_depth(ctr) - 0.08
+    for k in 0..segs {
+        let a0 = k.to_f32() / segs.to_f32() * 6.2831853
+        let a1 = (k + 1u64).to_f32() / segs.to_f32() * 6.2831853
+        let r0 = vadd(ctr, vadd(vmul(b.right, std.f32.cos(a0) * radius), vmul(b.up, std.f32.sin(a0) * radius)))
+        let r1 = vadd(ctr, vadd(vmul(b.right, std.f32.cos(a1) * radius), vmul(b.up, std.f32.sin(a1) * radius)))
+        sc.push_poly(layer, ctr, r0, r1, r1, c0, c1, c1, c1, d, vmul(b.fwd, -1.0), 0u8)
+    }
+}
+
+// ── software render ──────────────────────────────────────────────────────────────────────────
+priv fn poly_order(a: Poly, b: Poly) -> std.Ordering {
+    if a.layer < b.layer { std.Ordering.Less }
+    else if a.layer > b.layer { std.Ordering.Greater }
+    else if a.depth > b.depth + 0.00001 { std.Ordering.Less }
+    else if a.depth < b.depth - 0.00001 { std.Ordering.Greater }
+    else if a.seq < b.seq { std.Ordering.Less }
+    else if a.seq > b.seq { std.Ordering.Greater }
+    else { std.Ordering.Equal }
+}
+
+pub fn Scene.render(mut sc: Scene, mut st: bloodshot.Stage, w: f32, h: f32) {
+    let b = sc.basis
+    sc.polys.sort_by(|a: Poly, c: Poly| -> std.Ordering { poly_order(a, c) })
+    for i in 0..sc.polys.len() {
+        let p = sc.polys[i]
+        if p.cull == 1u8 {
+            // One-sided: drop faces pointing away from the camera.
+            let cx = (p.p0.x + p.p1.x + p.p2.x + p.p3.x) * 0.25
+            let cy = (p.p0.y + p.p1.y + p.p2.y + p.p3.y) * 0.25
+            let cz = (p.p0.z + p.p1.z + p.p2.z + p.p3.z) * 0.25
+            let vx = b.pos.x - cx
+            let vy = b.pos.y - cy
+            let vz = b.pos.z - cz
+            if p.n.x * vx + p.n.y * vy + p.n.z * vz <= 0.0 { continue }
+        }
+        let a = project(b, p.p0)
+        if !a.ok { continue }
+        let q = project(b, p.p1)
+        if !q.ok { continue }
+        let r = project(b, p.p2)
+        if !r.ok { continue }
+        let s = project(b, p.p3)
+        if !s.ok { continue }
+        let xmin = pmin(pmin(a.x, q.x), pmin(r.x, s.x))
+        let xmax = pmax(pmax(a.x, q.x), pmax(r.x, s.x))
+        let ymin = pmin(pmin(a.y, q.y), pmin(r.y, s.y))
+        let ymax = pmax(pmax(a.y, q.y), pmax(r.y, s.y))
+        if xmax < -24.0 || xmin > w + 24.0 || ymax < -24.0 || ymin > h + 24.0 { continue }
+        st.fill_quad_gradient(
+            [ui.canvas.Pt.new(a.x, a.y), ui.canvas.Pt.new(q.x, q.y), ui.canvas.Pt.new(r.x, r.y), ui.canvas.Pt.new(s.x, s.y)],
+            [p.c0, p.c1, p.c2, p.c3],
+            1.0,
+        )
+    }
+}
+
+// ── geometry building blocks ─────────────────────────────────────────────────────────────────
+/// Footprint corners (CCW seen from above): 0=(-x,-y), 1=(+x,-y), 2=(+x,+y), 3=(-x,+y).
+pub fn footprint(cx: f32, cy: f32, w: f32, d: f32, yaw: f32, z: f32) -> [V3; 4] {
+    let hw = w * 0.5
+    let hd = d * 0.5
+    [
+        rotzx(-hw, -hd, cx, cy, yaw, z),
+        rotzx(hw, -hd, cx, cy, yaw, z),
+        rotzx(hw, hd, cx, cy, yaw, z),
+        rotzx(-hw, hd, cx, cy, yaw, z),
+    ]
+}
+
+/// Axis/yaw-rotated box: 4 walls (+ optional top). Returns nothing; use `footprint` for shadows.
+pub fn add_box(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, z0: f32, w: f32, d: f32, h: f32, yaw: f32,
+    col: ui.Color, ao_bot: f32, with_top: bool, cull: u8, mat: Mat = mat_paper(), ao_top: f32 = 1.0,
+) {
+    let f = footprint(cx, cy, w, d, yaw, z0)
+    let zt = z0 + h
+    let t = footprint(cx, cy, w, d, yaw, zt)
+    let dirs: [V3; 4] = [v3(0.0, -1.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(-1.0, 0.0, 0.0)]
+    let c = std.f32.cos(yaw)
+    let s = std.f32.sin(yaw)
+    for i in 0..4u64 {
+        let j = (i + 1u64) % 4u64
+        let ld = dirs[i]
+        let n = v3(ld.x * c - ld.y * s, ld.x * s + ld.y * c, 0.0)
+        sc.face(layer, col, n, f[i], f[j], t[j], t[i], ao_bot, cull, mat, ao_top)
+    }
+    if with_top {
+        sc.face(layer, col, v3(0.0, 0.0, 1.0), t[0], t[1], t[2], t[3], 1.0, 0u8, mat)
+    }
+}
+
+pub fn add_slab(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, z0: f32, w: f32, d: f32, h: f32, yaw: f32,
+    top_col: ui.Color, side_col: ui.Color, mat_top: Mat = mat_paper(), mat_side: Mat = mat_paper(),
+) {
+    let f = footprint(cx, cy, w, d, yaw, z0)
+    let zt = z0 + h
+    let t = footprint(cx, cy, w, d, yaw, zt)
+    let c = std.f32.cos(yaw)
+    let s = std.f32.sin(yaw)
+    let dirs: [V3; 4] = [v3(0.0, -1.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(-1.0, 0.0, 0.0)]
+    for i in 0..4u64 {
+        let j = (i + 1u64) % 4u64
+        let ld = dirs[i]
+        let n = v3(ld.x * c - ld.y * s, ld.x * s + ld.y * c, 0.0)
+        sc.face(layer, side_col, n, f[i], f[j], t[j], t[i], 0.72, 1u8, mat_side, 0.90)
+    }
+    sc.face(layer, top_col, v3(0.0, 0.0, 1.0), t[0], t[1], t[2], t[3], 1.0, 0u8, mat_top)
+}
+
+/// n-sided prism (cylinder). `col_top` is optional top disc colour; `with_top` toggles the fan.
+pub fn add_cylinder(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, z0: f32, r: f32, h: f32, segs: u64, yaw: f32,
+    col: ui.Color, top_col: ui.Color, ao_bot: f32, with_top: bool, cull: u8,
+    mat: Mat = mat_paper(), mat_top: Mat = mat_paper(),
+) {
+    let zt = z0 + h
+    let c0 = std.f32.cos(yaw)
+    let s0 = std.f32.sin(yaw)
+    for i in 0..segs {
+        let a0 = (i.to_f32() / segs.to_f32()) * 6.2831853
+        let a1 = ((i + 1u64).to_f32() / segs.to_f32()) * 6.2831853
+        let lx0 = std.f32.cos(a0) * r
+        let ly0 = std.f32.sin(a0) * r
+        let lx1 = std.f32.cos(a1) * r
+        let ly1 = std.f32.sin(a1) * r
+        let b0 = rotzx(lx0, ly0, cx, cy, yaw, z0)
+        let b1 = rotzx(lx1, ly1, cx, cy, yaw, z0)
+        let t0 = rotzx(lx0, ly0, cx, cy, yaw, zt)
+        let t1 = rotzx(lx1, ly1, cx, cy, yaw, zt)
+        let am = (a0 + a1) * 0.5
+        let nmx = std.f32.cos(am)
+        let nmy = std.f32.sin(am)
+        let n = v3(nmx * c0 - nmy * s0, nmx * s0 + nmy * c0, 0.0)
+        sc.face(layer, col, n, b0, b1, t1, t0, ao_bot, cull, mat, 0.92)
+        if with_top {
+            let top_n = v3(0.0, 0.0, 1.0)
+            let ctr = v3(cx, cy, zt)
+            sc.tri(layer, top_col, top_n, ctr, t1, t0, 1.0, 0u8, mat_top)
+        }
+    }
+}
+
+/// Folded-paper cone / pyramid with `segs` sides (4 = origami pyramid).
+pub fn add_cone(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, z0: f32, r: f32, h: f32, segs: u64, yaw: f32,
+    col: ui.Color, ao_bot: f32, cull: u8, mat: Mat = mat_paper(),
+) {
+    let apex = v3(cx, cy, z0 + h)
+    for i in 0..segs {
+        let a0 = (i.to_f32() / segs.to_f32()) * 6.2831853
+        let a1 = ((i + 1u64).to_f32() / segs.to_f32()) * 6.2831853
+        let b0 = rotzx(std.f32.cos(a0) * r, std.f32.sin(a0) * r, cx, cy, yaw, z0)
+        let b1 = rotzx(std.f32.cos(a1) * r, std.f32.sin(a1) * r, cx, cy, yaw, z0)
+        let am = (a0 + a1) * 0.5
+        let rim_mid = rotzx(std.f32.cos(am) * r, std.f32.sin(am) * r, cx, cy, yaw, z0)
+        let edge = vnorm(vcross(vsub(b1, b0), vsub(apex, b0)))
+        // Orient outward.
+        let outward = vsub(rim_mid, v3(cx, cy, (z0 + z0 + h) * 0.5))
+        let n = if vdot(edge, outward) < 0.0 { vmul(edge, -1.0) } else { edge }
+        sc.face(layer, col, n, b0, b1, apex, apex, ao_bot, cull, mat)
+    }
+}
+
+/// Gable roof prism: ridge along local X when `along_x`, otherwise along local Y.
+pub fn add_gable_roof(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, z0: f32, w: f32, d: f32, rise: f32, yaw: f32,
+    along_x: bool, roof_col: ui.Color, gable_col: ui.Color, over: f32,
+    mat_roofm: Mat = mat_roof(), mat_wall: Mat = mat_paper(),
+) {
+    let zt = z0 + rise
+    if along_x {
+        let hw = w * 0.5 + over
+        let hd = d * 0.5 + over
+        let e0 = rotzx(-hw, -hd, cx, cy, yaw, z0)
+        let e1 = rotzx(hw, -hd, cx, cy, yaw, z0)
+        let e2 = rotzx(hw, hd, cx, cy, yaw, z0)
+        let e3 = rotzx(-hw, hd, cx, cy, yaw, z0)
+        let r0 = rotzx(-hw, 0.0, cx, cy, yaw, zt)
+        let r1 = rotzx(hw, 0.0, cx, cy, yaw, zt)
+        let c = std.f32.cos(yaw)
+        let s = std.f32.sin(yaw)
+        // front slope (eave y=-hd to ridge): normal = local (0, -rise, hd)
+        let nf = vnorm(v3((0.0) * c - (-rise) * s, 0.0 * s + (-rise) * c, hd))
+        // back slope (ridge to eave y=+hd): normal = local (0, rise, hd)
+        let nb = vnorm(v3((0.0) * c - (rise) * s, 0.0 * s + (rise) * c, hd))
+        sc.face(layer, roof_col, nf, e0, e1, r1, r0, 0.92, 1u8, mat_roofm)
+        sc.face(layer, roof_col, nb, e3, e2, r1, r0, 0.92, 1u8, mat_roofm)
+        // Eave shadow band + folded ridge cap.
+        let e0i = vlerp(e0, r0, 0.15)
+        let e1i = vlerp(e1, r1, 0.15)
+        let e2i = vlerp(e2, r1, 0.15)
+        let e3i = vlerp(e3, r0, 0.15)
+        let band_c = cscale(roof_col, 0.84)
+        sc.face(layer, band_c, nf, e0, e1, e1i, e0i, 0.92, 1u8, mat_roofm)
+        sc.face(layer, band_c, nb, e3, e2, e2i, e3i, 0.92, 1u8, mat_roofm)
+        add_beam(mut sc, layer, r0, r1, 0.030, cmix(roof_col, rgb(240, 230, 210), 0.20), 0.95, 1u8, mat_roof())
+        // Gable ends inset to wall width.
+        let gw = w * 0.5
+        let gd = d * 0.5
+        let n_l = vnorm(v3((-1.0) * c, (-1.0) * s, 0.0))
+        let n_r = vnorm(v3((1.0) * c, (1.0) * s, 0.0))
+        let gl0 = rotzx(-gw, -gd, cx, cy, yaw, z0)
+        let gl1 = rotzx(-gw, gd, cx, cy, yaw, z0)
+        let gr0 = rotzx(gw, -gd, cx, cy, yaw, z0)
+        let gr1 = rotzx(gw, gd, cx, cy, yaw, z0)
+        let rl = rotzx(-gw, 0.0, cx, cy, yaw, zt)
+        let rr = rotzx(gw, 0.0, cx, cy, yaw, zt)
+        sc.tri(layer, gable_col, n_l, gl0, gl1, rl, 0.85, 1u8, mat_wall)
+        sc.tri(layer, gable_col, n_r, gr0, gr1, rr, 0.85, 1u8, mat_wall)
+    } else {
+        let hw = w * 0.5 + over
+        let hd = d * 0.5 + over
+        let e0 = rotzx(-hw, -hd, cx, cy, yaw, z0)
+        let e1 = rotzx(hw, -hd, cx, cy, yaw, z0)
+        let e2 = rotzx(hw, hd, cx, cy, yaw, z0)
+        let e3 = rotzx(-hw, hd, cx, cy, yaw, z0)
+        let r0 = rotzx(0.0, -hd, cx, cy, yaw, zt)
+        let r1 = rotzx(0.0, hd, cx, cy, yaw, zt)
+        let c = std.f32.cos(yaw)
+        let s = std.f32.sin(yaw)
+        // slope from x=-hw (z0) to x=0 (zt): tangent (+hw, 0, rise); outward normal local (-rise, 0, hw)
+        let nl = vnorm(v3((-rise) * c - 0.0 * s, (-rise) * s + 0.0 * c, hw))
+        let nr = vnorm(v3((rise) * c - 0.0 * s, (rise) * s + 0.0 * c, hw))
+        sc.face(layer, roof_col, nl, e0, e3, r1, r0, 0.92, 1u8, mat_roofm)
+        sc.face(layer, roof_col, nr, e1, e2, r1, r0, 0.92, 1u8, mat_roofm)
+        // Eave shadow band + folded ridge cap.
+        let e0i = vlerp(e0, r0, 0.15)
+        let e3i = vlerp(e3, r1, 0.15)
+        let e1i = vlerp(e1, r0, 0.15)
+        let e2i = vlerp(e2, r1, 0.15)
+        let band_c = cscale(roof_col, 0.84)
+        sc.face(layer, band_c, nl, e0, e3, e3i, e0i, 0.92, 1u8, mat_roofm)
+        sc.face(layer, band_c, nr, e1, e2, e2i, e1i, 0.92, 1u8, mat_roofm)
+        add_beam(mut sc, layer, r0, r1, 0.030, cmix(roof_col, rgb(240, 230, 210), 0.20), 0.95, 1u8, mat_roof())
+        let gw = w * 0.5
+        let gd = d * 0.5
+        let n_f = vnorm(v3(0.0 * c - (-1.0) * s, 0.0 * s + (-1.0) * c, 0.0))
+        let n_b = vnorm(v3(0.0 * c - (1.0) * s, 0.0 * s + (1.0) * c, 0.0))
+        let gf0 = rotzx(-gw, -gd, cx, cy, yaw, z0)
+        let gf1 = rotzx(gw, -gd, cx, cy, yaw, z0)
+        let gb0 = rotzx(-gw, gd, cx, cy, yaw, z0)
+        let gb1 = rotzx(gw, gd, cx, cy, yaw, z0)
+        let rf = rotzx(0.0, -gd, cx, cy, yaw, zt)
+        let rb = rotzx(0.0, gd, cx, cy, yaw, zt)
+        sc.tri(layer, gable_col, n_f, gf0, gf1, rf, 0.85, 1u8, mat_wall)
+        sc.tri(layer, gable_col, n_b, gb0, gb1, rb, 0.85, 1u8, mat_wall)
+    }
+}
+
+/// Four-sided folded pyramid roof with overhang.
+pub fn add_pyramid_roof(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, z0: f32, w: f32, d: f32, rise: f32, yaw: f32,
+    col: ui.Color, over: f32, mat: Mat = mat_roof(),
+) {
+    let f = footprint(cx, cy, w + over * 2.0, d + over * 2.0, yaw, z0)
+    let apex = v3(cx, cy, z0 + rise)
+    for i in 0..4u64 {
+        let j = (i + 1u64) % 4u64
+        let mid = vlerp(f[i], f[j], 0.5)
+        let edge = vnorm(vcross(vsub(f[j], f[i]), vsub(apex, f[i])))
+        let outward = vsub(mid, v3(cx, cy, z0 + rise * 0.4))
+        let n = if vdot(edge, outward) < 0.0 { vmul(edge, -1.0) } else { edge }
+        // Alternate fold tone so the four folded faces read as separate paper sheets.
+        let fc = if (i & 1u64) == 0u64 { cscale(col, 0.94) } else { cscale(col, 1.05) }
+        sc.face(layer, fc, n, f[i], f[j], apex, apex, 0.9, 1u8, mat)
+    }
+}
+
+// ── cast shadows ─────────────────────────────────────────────────────────────────────────────
+pub struct H2 { pub x: f32, pub y: f32 }
+
+priv fn chull_cross(o: H2, a: H2, b: H2) -> f32 {
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+}
+
+pub fn convex_hull(move pts: Vec<H2>) -> Vec<H2> {
+    if pts.len() <= 2 { return pts }
+    pts.sort_by(|a: H2, b: H2| -> std.Ordering {
+        if a.x < b.x - 0.00001 { std.Ordering.Less }
+        else if a.x > b.x + 0.00001 { std.Ordering.Greater }
+        else if a.y < b.y - 0.00001 { std.Ordering.Less }
+        else if a.y > b.y + 0.00001 { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    })
+    let lower: Vec<H2> = []
+    for i in 0..pts.len() {
+        let p = pts[i]
+        while lower.len() >= 2u64 && chull_cross(lower[lower.len() - 2u64], lower[lower.len() - 1u64], p) <= 0.0 {
+            let _ = lower.pop() ?? H2 { x: 0.0, y: 0.0 }
+        }
+        lower.push(p)
+    }
+    let upper: Vec<H2> = []
+    let k = pts.len()
+    while k > 0u64 {
+        k -= 1u64
+        let p = pts[k]
+        while upper.len() >= 2u64 && chull_cross(upper[upper.len() - 2u64], upper[upper.len() - 1u64], p) <= 0.0 {
+            let _ = upper.pop() ?? H2 { x: 0.0, y: 0.0 }
+        }
+        upper.push(p)
+    }
+    let out: Vec<H2> = []
+    for i in 0..lower.len() - 1u64 { out.push(H2 { x: lower[i].x, y: lower[i].y }) }
+    for i in 0..upper.len() - 1u64 { out.push(H2 { x: upper[i].x, y: upper[i].y }) }
+    out
+}
+
+/// Projects the shadow of a box-like object (footprint at `base_z`, height `h`) onto plane `ground_z`
+/// along the key light. Contact-hardening soft shadow: dark umbra at the wall, penumbra widening
+/// and fading toward the far tip (projected top ring is expanded by distance).
+pub fn add_cast_shadow(
+    mut sc: Scene, layer: u16, fp: [V3; 4], base_z: f32, ground_z: f32, h: f32, strength: f32,
+) {
+    let l = sc.light
+    let kd = l.key_dir
+    let kz = pmax(kd.z, 0.12)
+    let sx = -kd.x / kz
+    let sy = -kd.y / kz
+    let dz0 = ground_z - base_z
+    let sl = std.f32.sqrt(sx * sx + sy * sy) + 1e-4
+    let fx = (fp[0].x + fp[1].x + fp[2].x + fp[3].x) * 0.25
+    let fy = (fp[0].y + fp[1].y + fp[2].y + fp[3].y) * 0.25
+    let tx = fx + sx * (h + dz0)
+    let ty = fy + sy * (h + dz0)
+    let spread = 1.0 + pmin(0.22, 0.06 * h)
+    let pts: Vec<H2> = []
+    for i in 0..4u64 {
+        pts.push(H2 { x: fp[i].x + sx * dz0, y: fp[i].y + sy * dz0 })
+        let qx = fp[i].x + sx * (h + dz0)
+        let qy = fp[i].y + sy * (h + dz0)
+        pts.push(H2 { x: tx + (qx - tx) * spread, y: ty + (qy - ty) * spread })
+    }
+    let hull = convex_hull(pts)
+    if hull.len() < 3u64 { return }
+    let cx = 0.0
+    let cy = 0.0
+    for i in 0..hull.len() {
+        cx += hull[i].x
+        cy += hull[i].y
+    }
+    cx /= hull.len().to_f32()
+    cy /= hull.len().to_f32()
+    let ctr = v3(cx, cy, ground_z)
+    let full = pclamp01(l.shadow.a * strength * 1.12)
+    let col_c = calpha(l.shadow, full)
+    let run = pmax(h * sl, 0.05)
+    for i in 0..hull.len() {
+        let j = (i + 1u64) % hull.len()
+        let a_p = v3(hull[i].x, hull[i].y, ground_z)
+        let b_p = v3(hull[j].x, hull[j].y, ground_z)
+        let fa = pclamp01(((hull[i].x - fx) * sx + (hull[i].y - fy) * sy) / (run * sl + 1e-4))
+        let fb = pclamp01(((hull[j].x - fx) * sx + (hull[j].y - fy) * sy) / (run * sl + 1e-4))
+        let ca = calpha(l.shadow, full * (1.0 - 0.92 * fa))
+        let cb = calpha(l.shadow, full * (1.0 - 0.92 * fb))
+        let d = sc.view_depth(vlerp(ctr, a_p, 0.5)) + 0.001
+        sc.push_poly(layer, ctr, a_p, b_p, b_p, col_c, ca, cb, cb, d, v3(0.0, 0.0, 1.0), 0u8)
+    }
+}
+
+/// Soft ellipse drop shadow on a horizontal plane: darkest at the contact core, fading to zero at
+/// the rim so the edge reads as a feather rather than a cut-out.
+pub fn add_blob_shadow(mut sc: Scene, layer: u16, cx: f32, cy: f32, rx: f32, ry: f32, z: f32, alpha: f32) {
+    let l = sc.light
+    let kz = pmax(l.key_dir.z, 0.12)
+    let ox = -l.key_dir.x / kz * 0.12
+    let oy = -l.key_dir.y / kz * 0.12
+    let segs = 6u64
+    let ctr = v3(cx + ox, cy + oy, z)
+    let ca = calpha(l.shadow, pclamp01(alpha * 1.55))
+    let cz = calpha(l.shadow, 0.0)
+    for i in 0..segs {
+        let a0 = i.to_f32() / segs.to_f32() * 6.2831853
+        let a1 = (i + 1u64).to_f32() / segs.to_f32() * 6.2831853
+        let p0 = v3(ctr.x + std.f32.cos(a0) * rx, ctr.y + std.f32.sin(a0) * ry, z)
+        let p1 = v3(ctr.x + std.f32.cos(a1) * rx, ctr.y + std.f32.sin(a1) * ry, z)
+        let d = sc.view_depth(vlerp(ctr, p0, 0.5)) + 0.001
+        sc.push_poly(layer, ctr, p0, p1, p1, ca, cz, cz, cz, d, v3(0.0, 0.0, 1.0), 0u8)
+    }
+}
+
+
+/// Square-section beam between two points (lamp arm, rails, threads in 3D).
+pub fn add_beam(
+    mut sc: Scene, layer: u16, a: V3, b: V3, r: f32, col: ui.Color, ao_bot: f32, cull: u8, mat: Mat = mat_paper(),
+) {
+    let d = vsub(b, a)
+    let len = vlen(d)
+    if len < 1e-5 { return }
+    let dn = vnorm(d)
+    // Pick a reference axis that is not parallel to the beam (vertical beams used to collapse).
+    let ref = if std.f32.abs(dn.z) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 0.0, 1.0) }
+    let side = vnorm(vcross(dn, ref))
+    let up2 = vnorm(vcross(side, dn))
+    let off = [vadd(vmul(side, r), vmul(up2, r)), vadd(vmul(side, -r), vmul(up2, r)), vadd(vmul(side, -r), vmul(up2, -r)), vadd(vmul(side, r), vmul(up2, -r))]
+    for i in 0..4u64 {
+        let j = (i + 1u64) % 4u64
+        let a0 = vadd(a, off[i])
+        let a1 = vadd(a, off[j])
+        let b0 = vadd(b, off[i])
+        let b1 = vadd(b, off[j])
+        let mid = vadd(vlerp(a, b, 0.5), vmul(vadd(off[i], off[j]), 0.5))
+        let n = vnorm(vsub(mid, vlerp(a, b, 0.5)))
+        sc.face(layer, col, n, a0, a1, b1, b0, ao_bot, cull, mat)
+    }
+}
+
+/// Truncated cone (lamp shade, cup): bottom radius r0 at z0, top radius r1 at z1.
+/// `inner` draws the inside surface too (seen from below).
+pub fn add_frustum(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, z0: f32, r0: f32, z1: f32, r1: f32, segs: u64, yaw: f32,
+    col: ui.Color, inner_col: ui.Color, inner: bool, cull: u8, mat: Mat = mat_metal(),
+) {
+    let c0 = std.f32.cos(yaw)
+    let s0 = std.f32.sin(yaw)
+    for i in 0..segs {
+        let a0 = (i.to_f32() / segs.to_f32()) * 6.2831853
+        let a1 = ((i + 1u64).to_f32() / segs.to_f32()) * 6.2831853
+        let b0 = rotzx(std.f32.cos(a0) * r0, std.f32.sin(a0) * r0, cx, cy, yaw, z0)
+        let b1 = rotzx(std.f32.cos(a1) * r0, std.f32.sin(a1) * r0, cx, cy, yaw, z0)
+        let t0 = rotzx(std.f32.cos(a0) * r1, std.f32.sin(a0) * r1, cx, cy, yaw, z1)
+        let t1 = rotzx(std.f32.cos(a1) * r1, std.f32.sin(a1) * r1, cx, cy, yaw, z1)
+        let am = (a0 + a1) * 0.5
+        let slope = (r0 - r1) / pmax(z1 - z0, 1e-4)
+        let nmx = std.f32.cos(am)
+        let nmy = std.f32.sin(am)
+        let n = vnorm(v3((nmx * c0 - nmy * s0), (nmx * s0 + nmy * c0), slope))
+        sc.face(layer, col, n, b0, b1, t1, t0, 0.86, cull, mat)
+        if inner {
+            let ni = vmul(n, -1.0)
+            sc.face(layer, inner_col, ni, b1, b0, t0, t1, 0.86, cull, mat)
+        }
+    }
+}
+
+/// Double-sided paper facet (origami crane, cards, banners): shading picks the lit side.
+pub fn Scene.paper_tri(
+    mut sc: Scene, layer: u16, base: ui.Color, p0: V3, p1: V3, p2: V3, depth_bias: f32,
+    mat: Mat = mat_paper(),
+) {
+    let n = vnorm(vcross(vsub(p1, p0), vsub(p2, p0)))
+    if n.z < 0.0 { n = vmul(n, -1.0) }
+    let ctr = v3((p0.x + p1.x + p2.x) / 3.0, (p0.y + p1.y + p2.y) / 3.0, (p0.z + p1.z + p2.z) / 3.0)
+    let d = sc.view_depth(ctr) - depth_bias
+    sc.face_d(layer, base, n, p0, p1, p2, p2, 0.92, 0u8, d, mat)
+}
+
+pub fn Scene.paper_quad(
+    mut sc: Scene, layer: u16, base: ui.Color, p0: V3, p1: V3, p2: V3, p3: V3, depth_bias: f32,
+    mat: Mat = mat_paper(),
+) {
+    let n = vnorm(vcross(vsub(p1, p0), vsub(p3, p0)))
+    if n.z < 0.0 { n = vmul(n, -1.0) }
+    let ctr = v3((p0.x + p1.x + p2.x + p3.x) * 0.25, (p0.y + p1.y + p2.y + p3.y) * 0.25, (p0.z + p1.z + p2.z + p3.z) * 0.25)
+    let d = sc.view_depth(ctr) - depth_bias
+    sc.face_d(layer, base, n, p0, p1, p2, p3, 0.92, 0u8, d, mat)
+}

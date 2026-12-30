@@ -1,0 +1,13 @@
+diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
+index f0acd49..3ecfef1 100644
+--- a/pkg/ui/package.blood
++++ b/pkg/ui/package.blood
+@@ -19,7 +19,7 @@ Package {
+     ffi: .Some { value: Ffi {
+         symbols: ["blood_ui_*", "blood_mac_*", "blood_linux_*", "blood_win_*", "blood_android_*"]
+         // Common C sources would root desktop callbacks even in a zero-import WebAssembly build.
+-        linux: Link {
++        common: Link {
+             c_sources: ["linux/wayland_stubs.c", "linux/shell_linux.c", "linux/wgpu_linux.c", "linux/text_linux.c", "linux/a11y_linux.c", "linux/protocols_linux.c"]
+             include_dirs: [".", "linux", "linux/third_party", "mac"]
+             c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]

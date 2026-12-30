@@ -1,0 +1,22 @@
+== uname ==
+Linux localhost 5.10.252-android12-9-00029-g6315c5776365-ab15925896 #1 SMP PREEMPT Thu Jul 23 09:40:27 UTC 2026 aarch64 Android
+== android props ==
+ro.build.version.release=16
+ro.build.version.sdk=36
+ro.product.model=AIN065
+ro.product.cpu.abi=arm64-v8a
+ro.board.platform=taro
+== termux prefix ==
+/data/user/0/ai.antigem/files/usr
+drwx------. 11 u0_a971 u0_a971 3452 Dec 23 19:10 /data/user/0/ai.antigem/files/usr
+== compiler ==
+clang version 21.1.8
+Target: aarch64-unknown-linux-android24
+Thread model: posix
+== blood ==
+blood 0.0.26 (#6f5e586c, store vintage #33f2e756)
+== no glibc runner / proot in this flow ==
+proot: not used
+LD_PRELOAD=
+== python ==
+Python 3.14.10

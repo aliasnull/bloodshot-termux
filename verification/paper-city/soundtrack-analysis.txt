@@ -1,0 +1,13 @@
+frames=5760000 sr=48000 duration=120.000s channels=2 peak=0.7341 rms_db=-21.71
+  0- 10s rms  -23.2 dB  centroid    850 Hz
+ 10- 20s rms  -23.2 dB  centroid    924 Hz
+ 20- 30s rms  -20.7 dB  centroid   2076 Hz
+ 30- 40s rms  -21.5 dB  centroid   2149 Hz
+ 40- 50s rms  -20.9 dB  centroid   2254 Hz
+ 50- 60s rms  -21.2 dB  centroid   2026 Hz
+ 60- 70s rms  -20.9 dB  centroid   2056 Hz
+ 70- 80s rms  -22.7 dB  centroid   1035 Hz
+ 80- 90s rms  -21.7 dB  centroid    747 Hz
+ 90-100s rms  -21.7 dB  centroid    986 Hz
+100-110s rms  -21.3 dB  centroid   1070 Hz
+110-120s rms  -22.6 dB  centroid    621 Hz

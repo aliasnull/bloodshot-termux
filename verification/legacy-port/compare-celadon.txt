@@ -1,0 +1,1 @@
+Adreno GPU vs lavapipe (320x180, 1 spp): max diff 6/255, mean 0.006/255

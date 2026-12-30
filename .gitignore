@@ -1,0 +1,9 @@
+# fetched / installed locally by scripts/setup-termux.sh
+/upstream/
+/deps/
+/toolchain/
+# scratch
+/work/
+# build artifacts
+*.o
+android/vkwrap/libvkwrap.so

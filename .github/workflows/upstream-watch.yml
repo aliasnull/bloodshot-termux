@@ -1,0 +1,238 @@
+name: Upstream watcher
+
+# Watches anomalyco/bloodshot release tags. When upstream publishes a new vX.Y.Z tag:
+#   1. applies patches/ to that tag and checks they apply cleanly,
+#   2. builds the Termux (android-arm64, bionic) binaries inside a native arm64
+#      termux/termux-docker container with the same scripts a phone uses,
+#   3. bumps the pinned upstream commit in scripts/setup-termux.sh,
+#   4. publishes a GitHub Release with the SAME tag as upstream (vX.Y.Z) carrying the
+#      android-arm64 binaries + patch bundle + checksums.
+# If patching or building fails, it opens (or updates) an issue instead of releasing.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream tag to port (default: latest upstream v* tag not yet released here)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: anomalyco/bloodshot
+  FILMS: "celadon copper_relay paper_city"
+
+jobs:
+  plan:
+    name: Find new upstream tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      sha: ${{ steps.pick.outputs.sha }}
+      build: ${{ steps.pick.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: pick
+        name: Pick upstream tag not yet released here
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git ls-remote --tags "https://github.com/${UPSTREAM_REPO}.git" 'refs/tags/v*' \
+            | awk '{print $2}' | sed 's#refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V > /tmp/upstream_tags.txt || true
+          echo "upstream tags:"; cat /tmp/upstream_tags.txt || true
+          WANT="${{ github.event.inputs.tag }}"
+          TAG=""
+          if [ -n "$WANT" ]; then
+            TAG="$WANT"
+          else
+            while read -r t; do
+              [ -n "$t" ] || continue
+              if ! gh release view "$t" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                TAG="$t"
+              fi
+            done < /tmp/upstream_tags.txt
+          fi
+          if [ -z "$TAG" ]; then
+            echo "no new upstream tag"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "sha=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          SHA="$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" "refs/tags/${TAG}^{}" | awk '{print $1}' | head -n1)"
+          [ -n "$SHA" ] || SHA="$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" "refs/tags/${TAG}" | awk '{print $1}' | head -n1)"
+          echo "picked $TAG ($SHA)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+  patch-check:
+    name: Apply patches to upstream ${{ needs.plan.outputs.tag }}
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout upstream tag and apply patches
+        run: |
+          set -euo pipefail
+          mkdir -p upstream
+          git -C upstream init -q
+          git -C upstream remote add origin "https://github.com/${UPSTREAM_REPO}.git"
+          git -C upstream fetch --depth 1 origin "refs/tags/${{ needs.plan.outputs.tag }}"
+          git -C upstream checkout -q --detach FETCH_HEAD
+          echo "upstream BLOOD_SHA: $(cat upstream/scripts/BLOOD_SHA 2>/dev/null || echo unknown)"
+          bash scripts/apply-patches.sh upstream
+
+      - name: Open issue if patches no longer apply
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TITLE="Upstream ${{ needs.plan.outputs.tag }} needs patch refresh"
+          ISS="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$TITLE in:title" --json number --jq '.[0].number' 2>/dev/null || true)"
+          BODY="The upstream watcher could not apply \`patches/\` to \`${{ needs.plan.outputs.tag }}\` (${{ needs.plan.outputs.sha }}). Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ -n "$ISS" ]; then
+            gh issue comment "$ISS" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
+          fi
+
+  build-termux:
+    name: Build android-arm64 binaries in Termux container
+    needs: [plan, patch-check]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build inside termux/termux-docker:aarch64 (native arm64)
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          CONTAINER="bs-termux-build-${GITHUB_RUN_ID}"
+          docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+          # Copy the repo into the container's home, then run the same setup/build
+          # scripts a Termux user runs. The container is native arm64 on this runner.
+          docker create --name "$CONTAINER" --platform linux/arm64 \
+            -v "$PWD:/src:ro" \
+            -e UPSTREAM_TAG="$TAG" -e UPSTREAM_SHA="$SHA" \
+            termux/termux-docker:aarch64 \
+            bash -lc '
+              set -euo pipefail
+              pkg update -y >/dev/null 2>&1 || true
+              pkg install -y clang git curl tar unzip coreutils ffmpeg libpng zlib freetype harfbuzz fontconfig libcairo fribidi libicu libexif >/dev/null
+              pkg install -y x11-repo >/dev/null 2>&1 || true
+              pkg install -y glu >/dev/null 2>&1 || true
+              mkdir -p ~/work/dist && cp -R /src/. ~/work/ && cd ~/work && rm -rf .git
+              BLOODSHOT_UPSTREAM_REF="$UPSTREAM_SHA" BLOODSHOT_UPSTREAM_BRANCH="refs/tags/$UPSTREAM_TAG" bash scripts/setup-termux.sh
+              for f in celadon copper_relay paper_city; do
+                bash android/build-film.sh "$f"
+                cp "upstream/target/$f" "dist/$f"
+              done
+              bash android/run-film.sh paper_city --lint --json > dist/lint-paper-city.json
+              file dist/celadon dist/copper_relay dist/paper_city > dist/binary-info.txt
+              ( cd dist && sha256sum celadon copper_relay paper_city lint-paper-city.json binary-info.txt > SHA256SUMS.txt )
+            '
+          docker start -a "$CONTAINER"
+          rm -rf dist && mkdir -p dist
+          docker cp "$CONTAINER:/data/data/com.termux/files/home/work/dist/." dist/
+          docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+          ls -la dist
+          test -x dist/celadon && test -x dist/copper_relay && test -x dist/paper_city
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodshot-termux-${{ needs.plan.outputs.tag }}
+          path: |
+            dist/celadon
+            dist/copper_relay
+            dist/paper_city
+            dist/lint-paper-city.json
+            dist/binary-info.txt
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Clean up container and open issue if the build fails
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker rm -f "bs-termux-build-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
+          TITLE="Termux build failed for upstream ${{ needs.plan.outputs.tag }}"
+          ISS="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$TITLE in:title" --json number --jq '.[0].number' 2>/dev/null || true)"
+          BODY="Building the Termux binaries for upstream \`${{ needs.plan.outputs.tag }}\` failed. Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ -n "$ISS" ]; then
+            gh issue comment "$ISS" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
+          fi
+
+  release:
+    name: Release ${{ needs.plan.outputs.tag }} (same tag as upstream)
+    needs: [plan, build-termux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodshot-termux-${{ needs.plan.outputs.tag }}
+          path: dist
+
+      - name: Bump pinned upstream commit, tag and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          sed -i -E "s/(BLOODSHOT_UPSTREAM_REF:-)[0-9a-f]{40}/\1${SHA}/" scripts/setup-termux.sh
+          sed -i -E "s/(BLOODSHOT_UPSTREAM_BRANCH:-)[^}\"]+/\1refs\/tags\/${TAG}/" scripts/setup-termux.sh
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scripts/setup-termux.sh
+          git commit -m "port: track upstream ${TAG} (${SHA})" || true
+          git push origin "HEAD:main"
+          git tag -f "$TAG"
+          git push -f origin "refs/tags/${TAG}"
+
+          cp patches/*.patch dist/ 2>/dev/null || true
+          {
+            echo "Unofficial **Termux (android-arm64, bionic)** port of upstream Bloodshot [\`${TAG}\`](https://github.com/${UPSTREAM_REPO}/releases/tag/${TAG})."
+            echo
+            echo "This is a port, not a fork: source = upstream \`${TAG}\` (\`${SHA}\`) + \`patches/\` (only the changes Termux/bionic needs)."
+            echo "Release tag mirrors the upstream release tag."
+            echo
+            echo "### Binaries (android-arm64, \`/system/bin/linker64\`, API 28+)"
+            echo '```'
+            cat dist/binary-info.txt
+            cat dist/SHA256SUMS.txt
+            echo '```'
+            echo
+            echo "Install and usage: see the [README](https://github.com/${GITHUB_REPOSITORY}#readme) and [docs/INSTALL.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/INSTALL.md)."
+          } > release-notes.md
+          gh release create "$TAG" dist/celadon dist/copper_relay dist/paper_city dist/lint-paper-city.json dist/binary-info.txt dist/SHA256SUMS.txt dist/*.patch \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Bloodshot ${TAG} — Termux (android-arm64, bionic)" \
+            --notes-file release-notes.md

@@ -1,0 +1,5 @@
+still: wrote /data/user/0/ai.antigem/files/home/projects/bloodshot/evidence/celadon-lavapipe-320x180.png at 00:00.950
+
+real	0m2.406s
+user	0m3.467s
+sys	0m0.389s

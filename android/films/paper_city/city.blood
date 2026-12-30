@@ -1,0 +1,1246 @@
+/// Kagaz ka Shehar (Paper City) — the folded-paper city on its desk plinth: terrain, river,
+/// bridge, paved streets, characterful townhouses, clock tower, origami trees, street lamps
+/// and bunting. Every surface is a lit, gradient-shaded paper sheet; no textures are loaded.
+namespace bloodshot.paper_city
+
+fn wall_col(i: u8) -> ui.Color {
+    if i == 0u8 { rgb(236, 226, 206) }
+    else if i == 1u8 { rgb(206, 126, 96) }
+    else if i == 2u8 { rgb(198, 116, 118) }
+    else if i == 3u8 { rgb(224, 178, 102) }
+    else if i == 4u8 { rgb(150, 170, 138) }
+    else if i == 5u8 { rgb(84, 134, 140) }
+    else if i == 6u8 { rgb(244, 236, 220) }
+    else { rgb(96, 112, 142) }
+}
+
+fn roof_col(i: u8) -> ui.Color {
+    if i == 0u8 { rgb(64, 80, 112) }
+    else if i == 1u8 { rgb(178, 98, 74) }
+    else if i == 2u8 { rgb(66, 116, 124) }
+    else if i == 3u8 { rgb(214, 162, 84) }
+    else if i == 4u8 { rgb(230, 218, 194) }
+    else if i == 5u8 { rgb(54, 60, 78) }
+    else if i == 6u8 { rgb(172, 94, 96) }
+    else { rgb(104, 124, 98) }
+}
+
+/// Window/door trim: dark ink trim on pale walls, warm cream trim on coloured walls.
+fn trim_col(wall: u8) -> ui.Color {
+    if wall == 0u8 || wall == 6u8 { rgb(104, 96, 92) } else { rgb(248, 242, 228) }
+}
+
+fn shutter_col(hid: u64) -> ui.Color {
+    let k = phash(hid, 23u64)
+    if k < 0.34 { rgb(70, 108, 114) } else if k < 0.67 { rgb(156, 88, 74) } else { rgb(84, 98, 128) }
+}
+
+@derive(Copy)
+pub struct Bld {
+    pub x: f32
+    pub y: f32
+    pub z0: f32
+    pub w: f32
+    pub d: f32
+    pub h: f32
+    pub yaw: f32
+    pub kind: u8
+    pub wall: u8
+    pub roof: u8
+    pub seed: u32
+}
+
+const BASE_Z: f32 = 0.42
+
+fn win_lit(t: f32, seed: u64) -> f32 {
+    if phash(seed, 71u64) < 0.12 { return 0.0 }
+    let act = 50.0 + phash(seed, 73u64) * 11.5
+    let off = 99.5 + phash(seed, 75u64) * 9.0
+    psmooth(t, act, act + 0.7) * (1.0 - psmooth(t, off, off + 2.2))
+}
+
+// ── terrain plates ───────────────────────────────────────────────────────────────────────────
+fn add_plate(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, rx: f32, ry: f32, z_top: f32, thick: f32,
+    segs: u64, col: ui.Color, side_col: ui.Color, seed: u64, mat: Mat = mat_foliage(),
+) {
+    let pts: Vec<V3> = []
+    for i in 0..segs {
+        let a = i.to_f32() / segs.to_f32() * 6.2831853
+        let k = 0.86 + 0.24 * phash(i, seed)
+        pts.push(v3(cx + std.f32.cos(a) * rx * k, cy + std.f32.sin(a) * ry * k, z_top))
+    }
+    let ctr = v3(cx, cy, z_top)
+    let up = v3(0.0, 0.0, 1.0)
+    let mm = mat_seed(mat, seed)
+    for i in 0..segs {
+        let j = (i + 1u64) % segs
+        sc.tri(layer, col, up, ctr, pts[i], pts[j], 1.0, 0u8, mm)
+        let b0 = v3(pts[i].x, pts[i].y, z_top - thick)
+        let b1 = v3(pts[j].x, pts[j].y, z_top - thick)
+        let mid = vadd(pts[i], pts[j])
+        let n = vnorm(v3(mid.x * 0.5 - cx, mid.y * 0.5 - cy, 0.0))
+        sc.face(layer, side_col, n, b0, b1, pts[j], pts[i], 0.72, 1u8, mat_paper())
+    }
+}
+
+// ── river ────────────────────────────────────────────────────────────────────────────────────
+const RIVER_N: u64 = 8u64
+pub fn river_center(i: u64) -> (f32, f32) {
+    if i == 0u64 { (-6.4, -0.10) }
+    else if i == 1u64 { (-4.6, -0.72) }
+    else if i == 2u64 { (-2.7, -1.02) }
+    else if i == 3u64 { (-0.8, -0.86) }
+    else if i == 4u64 { (1.0, -1.14) }
+    else if i == 5u64 { (2.8, -1.42) }
+    else if i == 6u64 { (4.6, -1.24) }
+    else { (6.4, -0.84) }
+}
+
+/// River centreline y at any x (piecewise linear through the 8 control points).
+pub fn river_y(x: f32) -> f32 {
+    let xc = pclamp(x, -6.4, 6.4)
+    let fi = (xc + 6.4) / 1.8
+    let i0 = if fi < 0.0 { 0u64 } else if fi > 6.0 { 6u64 } else { fi.to_u64() }
+    let (x0, y0) = river_center(i0)
+    let (x1, y1) = river_center(i0 + 1u64)
+    let u = if x1 > x0 { pclamp01((xc - x0) / (x1 - x0)) } else { 0.0 }
+    y0 + (y1 - y0) * u
+}
+
+// The river is one continuous ribbon: a smooth centreline sampled at shared miter-jointed
+// stations, so neighbouring water/bank quads meet edge to edge with no gaps or wedges.
+const RIVER_SEGS: u64 = 11u64
+
+priv fn river_ctrl_y(i: u64) -> f32 {
+    let k = if i > 7u64 { 7u64 } else { i }
+    let (x0, y0) = river_center(k)
+    let _ = x0
+    y0
+}
+
+/// Smooth centreline: Catmull-Rom through the control heights (x is uniform, so linear).
+pub fn river_smooth(x: f32) -> f32 {
+    let xc = pclamp(x, -6.4, 6.4)
+    let f = (xc + 6.4) / 1.8
+    let i = if f < 0.0 { 0u64 } else if f >= 7.0 { 6u64 } else { f.to_u64() }
+    let t = f - i.to_f32()
+    let p0 = river_ctrl_y(if i == 0u64 { 0u64 } else { i - 1u64 })
+    let p1 = river_ctrl_y(i)
+    let p2 = river_ctrl_y(i + 1u64)
+    let p3 = river_ctrl_y(i + 2u64)
+    let t2 = t * t
+    let t3 = t2 * t
+    0.5 * ((2.0 * p1) + (-p0 + p2) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+}
+
+priv fn river_x(k: u64) -> f32 { -6.4 + 12.8 * (k.to_f32() / RIVER_SEGS.to_f32()) }
+
+/// Normal of river segment j (0..RIVER_SEGS-1), pointing to the +y bank.
+priv fn river_seg_normal(j: u64) -> V3 {
+    let x0 = river_x(j)
+    let x1 = river_x(j + 1u64)
+    let dx = x1 - x0
+    let dy = river_smooth(x1) - river_smooth(x0)
+    let l = std.f32.sqrt(dx * dx + dy * dy)
+    v3(-dy / l, dx / l, 0.0)
+}
+
+/// Miter normal + stretch at station k (z holds the miter scale) so the ribbon stays continuous.
+priv fn river_join(k: u64) -> V3 {
+    if k == 0u64 {
+        let a = river_seg_normal(0u64)
+        v3(a.x, a.y, 1.0)
+    } else if k >= RIVER_SEGS {
+        let a = river_seg_normal(RIVER_SEGS - 1u64)
+        v3(a.x, a.y, 1.0)
+    } else {
+        let a = river_seg_normal(k - 1u64)
+        let b = river_seg_normal(k)
+        let sx = a.x + b.x
+        let sy = a.y + b.y
+        let sl = std.f32.sqrt(sx * sx + sy * sy)
+        let bx = sx / sl
+        let by = sy / sl
+        let d = pmax(bx * b.x + by * b.y, 0.80)
+        v3(bx, by, 1.0 / d)
+    }
+}
+
+/// Point at station k, offset `off` along the bank normal (+y side positive), height z.
+priv fn river_pt(k: u64, off: f32, z: f32) -> V3 {
+    let jn = river_join(k)
+    let x = river_x(k)
+    v3(x + jn.x * off * jn.z, river_smooth(x) + jn.y * off * jn.z, z)
+}
+
+priv fn add_river(mut sc: Scene, t: f32, l: Light) {
+    let layer = 5u16
+    let half = 0.66
+    let zw = 0.436
+    let zb = 0.430
+    let up = v3(0.0, 0.0, 1.0)
+    // Water palette: pale shallows at both banks falling to a deep centre, cooled at night.
+    let sh_base = cmix(rgb(112, 168, 180), rgb(64, 106, 138), l.night * 0.55)
+    let dp_base = cmix(rgb(26, 82, 122), rgb(18, 48, 88), l.night * 0.60)
+    let dp_lit = cmix(rgb(44, 104, 140), rgb(32, 70, 112), l.night * 0.60)
+    let lip_b = rgb(174, 160, 134)
+    let bank_b = rgb(232, 222, 200)
+    let cam = sc.basis.pos
+    let mw = mat_water()
+    let mb = mat_seed(mat_stone(), 5u64)
+    for i in 0..RIVER_SEGS {
+        let xa = river_x(i)
+        let xb = river_x(i + 1u64)
+        let wave_a = 0.5 + 0.5 * std.f32.sin(t * 0.85 + xa * 1.25)
+        let wave_b = 0.5 + 0.5 * std.f32.sin(t * 0.85 + xb * 1.25)
+        let deep_a = cmix(dp_base, dp_lit, wave_a * 0.55)
+        let deep_b = cmix(dp_base, dp_lit, wave_b * 0.55)
+        let sl = river_pt(i, -half, zw)
+        let slb = river_pt(i + 1u64, -half, zw)
+        let scn = river_pt(i, 0.0, zw)
+        let scnb = river_pt(i + 1u64, 0.0, zw)
+        let sn = river_pt(i, half, zw)
+        let snb = river_pt(i + 1u64, half, zw)
+        // PBR water: ripple-normal-mapped shading + HDRI reflection at every corner.
+        let c_sl = shade_pbr(sh_base, up, sl, cam, l, 1.0, mw)
+        let c_slb = shade_pbr(sh_base, up, slb, cam, l, 1.0, mw)
+        let c_sn = shade_pbr(sh_base, up, sn, cam, l, 1.0, mw)
+        let c_snb = shade_pbr(sh_base, up, snb, cam, l, 1.0, mw)
+        let c_dai = shade_pbr(deep_a, up, scn, cam, l, 1.0, mw)
+        let c_db = shade_pbr(deep_b, up, scnb, cam, l, 1.0, mw)
+        let c_dbi = shade_pbr(deep_b, up, scn, cam, l, 1.0, mw)
+        let c_da = shade_pbr(deep_a, up, scnb, cam, l, 1.0, mw)
+        // Two gradient halves across the width: bank sheen -> deep channel -> bank sheen.
+        sc.flat(layer, sl, slb, scnb, scn, c_sl, c_slb, c_db, c_dai)
+        sc.flat(layer, scn, scnb, snb, sn, c_dbi, c_da, c_snb, c_sn)
+        // Continuous embankments whose inner edge carries the darker folded lip.
+        let bl = river_pt(i, -half, zb)
+        let blb = river_pt(i + 1u64, -half, zb)
+        let ol = river_pt(i, -(half + 0.13), zb)
+        let olb = river_pt(i + 1u64, -(half + 0.13), zb)
+        let c_ol = shade_pbr(bank_b, up, ol, cam, l, 0.94, mb)
+        let c_olb = shade_pbr(bank_b, up, olb, cam, l, 0.94, mb)
+        let c_lip = shade_pbr(lip_b, up, bl, cam, l, 0.88, mb)
+        let c_lipb = shade_pbr(lip_b, up, blb, cam, l, 0.88, mb)
+        sc.flat(layer, ol, olb, blb, bl, c_ol, c_olb, c_lipb, c_lip)
+        let bn = river_pt(i, half, zb)
+        let bnb = river_pt(i + 1u64, half, zb)
+        let on = river_pt(i, half + 0.13, zb)
+        let onb = river_pt(i + 1u64, half + 0.13, zb)
+        let c_bn = shade_pbr(lip_b, up, bn, cam, l, 0.88, mb)
+        let c_bnb = shade_pbr(lip_b, up, bnb, cam, l, 0.88, mb)
+        let c_on = shade_pbr(bank_b, up, on, cam, l, 0.94, mb)
+        let c_onb = shade_pbr(bank_b, up, onb, cam, l, 0.94, mb)
+        sc.flat(layer, bn, bnb, onb, on, c_bn, c_bnb, c_onb, c_on)
+    }
+    // Drifting ripple streaks: soft lens shapes that fade to nothing at both tips.
+    for k in 0..10u64 {
+        let speed = 0.10 + 0.12 * phash(k, 513u64)
+        let raw = phash_range(k, 511u64, -6.4, 6.4) + t * speed
+        let rx = -6.4 + (raw + 6.4) - std.f32.floor((raw + 6.4) / 12.8) * 12.8
+        let edge = pclamp01((6.4 - std.f32.abs(rx)) / 0.8)
+        let tw = 0.62 + 0.38 * std.f32.sin(t * (1.1 + phash(k, 521u64)) + k.to_f32() * 1.9)
+        let a = (0.20 + 0.20 * phash(k, 519u64)) * edge * (0.45 + 0.55 * tw)
+        if a > 0.004 {
+            let col_d = clin(0.74, 0.90, 0.94, a * (0.35 + 0.65 * l.day))
+            let col_n = clin(1.0, 0.87, 0.66, a * 0.85 * l.lamp)
+            let col = cmix(col_d, col_n, l.night)
+            let zero = clin(col.r, col.g, col.b, 0.0)
+            let slope = (river_smooth(rx + 0.05) - river_smooth(rx - 0.05)) / 0.10
+            let l2 = std.f32.sqrt(1.0 + slope * slope)
+            let tx = 1.0 / l2
+            let ty = slope / l2
+            let nx = -ty
+            let ny = tx
+            let off = half * phash_range(k, 515u64, -0.66, 0.66) + 0.06 * std.f32.sin(t * 0.6 + k.to_f32() * 1.3)
+            let cx = rx + nx * off
+            let cy = river_smooth(rx) + ny * off
+            let rl = 0.20 + 0.18 * phash(k, 517u64)
+            let rw = 0.020 + 0.016 * phash(k, 523u64)
+            let zr = zw + 0.005
+            let tipL = v3(cx - tx * rl, cy - ty * rl, zr)
+            let tipR = v3(cx + tx * rl, cy + ty * rl, zr)
+            let sideA = v3(cx + nx * rw, cy + ny * rw, zr)
+            let sideB = v3(cx - nx * rw, cy - ny * rw, zr)
+            let d = sc.view_depth(v3(cx, cy, zr)) - 0.010
+            sc.flat_d(layer, tipL, sideA, tipR, sideB, zero, col, zero, col, d)
+        }
+    }
+    // Night glints on the water (warm lamp + cool moon), soft diamonds rather than bars.
+    let night_g = l.lamp * 0.55 + l.night * 0.35
+    if night_g > 0.01 {
+        for k in 0..9u64 {
+            let gx = phash_range(k, 501u64, -5.6, 5.6)
+            let gy = river_smooth(gx) + phash_range(k, 503u64, -0.38, 0.38)
+            let tw = 0.55 + 0.45 * std.f32.sin(t * (1.1 + phash(k, 505u64)) + k.to_f32() * 1.4)
+            let gw = 0.16 + 0.12 * phash(k, 507u64)
+            let gh = 0.030 + 0.020 * phash(k, 509u64)
+            let col = if (k % 3u64) == 0u64 {
+                clin(0.78, 0.86, 1.0, 0.34 * night_g * tw)
+            } else {
+                clin(1.0, 0.78, 0.48, 0.38 * night_g * tw)
+            }
+            let ca = clin(col.r, col.g, col.b, 0.0)
+            let zg = 0.447
+            let p0 = v3(gx - gw, gy, zg)
+            let p1 = v3(gx, gy - gh, zg)
+            let p2 = v3(gx + gw, gy, zg)
+            let p3 = v3(gx, gy + gh, zg)
+            sc.flat_d(layer, p0, p1, p2, p3, ca, col, ca, col, sc.view_depth(v3(gx, gy, zg)) - 0.012)
+        }
+    }
+}
+
+/// A small origami boat drifting down the river.
+priv fn add_boat(mut sc: Scene, t: f32, l: Light) {
+    let u = t * 0.085
+    let bxx = -6.2 + (u - std.f32.floor(u / 12.4) * 12.4)
+    let byy = river_smooth(bxx) + 0.06
+    let bz = 0.445
+    let s = 0.16
+    let hull_c = cmix(rgb(246, 238, 222), rgb(214, 206, 190), l.night * 0.5)
+    let sail_c = cmix(rgb(238, 228, 206), rgb(196, 190, 182), l.night * 0.5)
+    let bow = v3(bxx + s * 1.35, byy, bz + 0.055)
+    let stern = v3(bxx - s * 1.35, byy, bz + 0.055)
+    let pl = v3(bxx, byy - s * 0.58, bz + 0.055)
+    let pr = v3(bxx, byy + s * 0.58, bz + 0.055)
+    let keel = v3(bxx, byy, bz - 0.005)
+    sc.paper_tri(6u16, hull_c, bow, pl, keel, 0.03)
+    sc.paper_tri(6u16, hull_c, pl, stern, keel, 0.03)
+    sc.paper_tri(6u16, hull_c, stern, pr, keel, 0.03)
+    sc.paper_tri(6u16, hull_c, pr, bow, keel, 0.03)
+    let top = v3(bxx - 0.02, byy, bz + 0.25)
+    sc.paper_tri(6u16, sail_c, v3(bxx - 0.11, byy, bz + 0.055), v3(bxx + 0.12, byy, bz + 0.055), top, 0.04)
+    let _ = l
+}
+
+// ── facade helpers: windows, doors, awnings, signs ──────────────────────────────────────────
+priv fn side_point(cx: f32, cy: f32, w: f32, d: f32, yaw: f32, side: u8, u: f32, v: f32, eps: f32) -> V3 {
+    if side == 0u8 {
+        rotzx(u, -d * 0.5 - eps, cx, cy, yaw, v)
+    } else if side == 1u8 {
+        rotzx(w * 0.5 + eps, u, cx, cy, yaw, v)
+    } else {
+        rotzx(-w * 0.5 - eps, -u, cx, cy, yaw, v)
+    }
+}
+
+priv fn side_normal(yaw: f32, side: u8) -> V3 {
+    let c = std.f32.cos(yaw)
+    let s = std.f32.sin(yaw)
+    if side == 0u8 { v3(s, -c, 0.0) }
+    else if side == 1u8 { v3(c, s, 0.0) }
+    else { v3(-c, -s, 0.0) }
+}
+
+/// One framed window: trim frame, gradient glass (sky sheen by day, warm glow at night),
+/// sash bars, an optional projecting sill and optional folded shutters.
+priv fn add_window(
+    mut sc: Scene, layer: u16, t: f32, l: Light, trim: ui.Color,
+    cx: f32, cy: f32, w: f32, d: f32, yaw: f32, side: u8,
+    u: f32, zc: f32, ww: f32, wh: f32, wd: f32, hid: u64,
+    shutters: bool, sill: bool, always_lit: bool,
+) {
+    let n = side_normal(yaw, side)
+    let hw = ww * 0.5
+    let hh = wh * 0.5
+    let pad = 0.035
+    // Trim frame.
+    let f0 = side_point(cx, cy, w, d, yaw, side, u - hw - pad, zc - hh - pad, 0.020)
+    let f1 = side_point(cx, cy, w, d, yaw, side, u + hw + pad, zc - hh - pad, 0.020)
+    let f2 = side_point(cx, cy, w, d, yaw, side, u + hw + pad, zc + hh + pad, 0.020)
+    let f3 = side_point(cx, cy, w, d, yaw, side, u - hw - pad, zc + hh + pad, 0.020)
+    sc.face_d(layer, trim, n, f0, f1, f2, f3, 0.86, 0u8, wd - 0.050, mat_wood())
+    // Glass with a vertical gradient.
+    let lit = if always_lit {
+        psmooth(t, 49.5, 52.5) * (1.0 - psmooth(t, 99.0, 104.0))
+    } else {
+        win_lit(t, hid)
+    }
+    let pale = phash(hid, 17u64) > 0.82
+    let warm_t = if pale { rgb(255, 196, 112) } else { rgb(255, 172, 88) }
+    let warm_b = if pale { rgb(255, 236, 176) } else { rgb(255, 216, 142) }
+    let glass_t = rgb(52, 66, 88)
+    let glass_b = rgb(98, 110, 118)
+    let cool = l.night * (1.0 - lit)
+    let e_t = lit * 0.84 + cool * 0.10
+    let e_b = lit * 0.98 + cool * 0.18
+    let glow_t = cmix(warm_t, rgb(150, 176, 220), cool * 0.4)
+    let glow_b = cmix(warm_b, rgb(124, 150, 196), cool * 0.4)
+    let g0 = side_point(cx, cy, w, d, yaw, side, u - hw, zc - hh, 0.026)
+    let g1 = side_point(cx, cy, w, d, yaw, side, u + hw, zc - hh, 0.026)
+    let g2 = side_point(cx, cy, w, d, yaw, side, u + hw, zc + hh, 0.026)
+    let g3 = side_point(cx, cy, w, d, yaw, side, u - hw, zc + hh, 0.026)
+    sc.quad_glow(layer, glass_t, glass_b, glow_t, glow_b, e_t, e_b, n, g0, g1, g2, g3, wd - 0.056, mat_glass())
+    // Sash bars: horizontal transom + vertical mullion (wide windows get two mullions).
+    let bar_c = cscale(trim, 0.68)
+    let bt = 0.011
+    let h0 = side_point(cx, cy, w, d, yaw, side, u - hw, zc - bt, 0.032)
+    let h1 = side_point(cx, cy, w, d, yaw, side, u + hw, zc - bt, 0.032)
+    let h2 = side_point(cx, cy, w, d, yaw, side, u + hw, zc + bt, 0.032)
+    let h3 = side_point(cx, cy, w, d, yaw, side, u - hw, zc + bt, 0.032)
+    sc.face_d(layer, bar_c, n, h0, h1, h2, h3, 0.92, 0u8, wd - 0.062, mat_wood())
+    // Wide panes (shopfronts and broad windows) get paired vertical glazing bars.
+    if ww >= 0.42 {
+        for k in 0..2u64 {
+            let mu = if k == 0u64 { u - ww * 0.23 } else { u + ww * 0.23 }
+            let m0 = side_point(cx, cy, w, d, yaw, side, mu - bt, zc - hh, 0.032)
+            let m1 = side_point(cx, cy, w, d, yaw, side, mu + bt, zc - hh, 0.032)
+            let m2 = side_point(cx, cy, w, d, yaw, side, mu + bt, zc + hh, 0.032)
+            let m3 = side_point(cx, cy, w, d, yaw, side, mu - bt, zc + hh, 0.032)
+            sc.face_d(layer, bar_c, n, m0, m1, m2, m3, 0.92, 0u8, wd - 0.064, mat_wood())
+        }
+    }
+    // Projecting sill.
+    if sill {
+        let s0 = side_point(cx, cy, w, d, yaw, side, u - hw - 0.065, zc - hh - 0.070, 0.034)
+        let s1 = side_point(cx, cy, w, d, yaw, side, u + hw + 0.065, zc - hh - 0.070, 0.034)
+        let s2 = side_point(cx, cy, w, d, yaw, side, u + hw + 0.065, zc - hh - 0.028, 0.034)
+        let s3 = side_point(cx, cy, w, d, yaw, side, u - hw - 0.065, zc - hh - 0.028, 0.034)
+        sc.face_d(layer, cscale(trim, 0.94), n, s0, s1, s2, s3, 0.78, 0u8, wd - 0.066, mat_wood())
+    }
+    // Folded shutters flanking the window.
+    if shutters {
+        let sw = ww * 0.40
+        let shc = shutter_col(hid)
+        let shm = mat_seed(mat_siding(), hid)
+        for k in 0..2u64 {
+            let su = if k == 0u64 { u - hw - pad - sw * 0.5 - 0.012 } else { u + hw + pad + sw * 0.5 + 0.012 }
+            let a0 = side_point(cx, cy, w, d, yaw, side, su - sw * 0.5, zc - hh, 0.024)
+            let a1 = side_point(cx, cy, w, d, yaw, side, su + sw * 0.5, zc - hh, 0.024)
+            let a2 = side_point(cx, cy, w, d, yaw, side, su + sw * 0.5, zc + hh, 0.024)
+            let a3 = side_point(cx, cy, w, d, yaw, side, su - sw * 0.5, zc + hh, 0.024)
+            sc.face_d(layer, shc, n, a0, a1, a2, a3, 0.84, 0u8, wd - 0.053, shm)
+        }
+    }
+}
+
+priv fn add_door(
+    mut sc: Scene, layer: u16, trim: ui.Color,
+    cx: f32, cy: f32, w: f32, d: f32, yaw: f32, u: f32, z0: f32, dh: f32, wd: f32, sd: u64,
+) {
+    let n = side_normal(yaw, 0u8)
+    let dw = 0.21
+    let hw = dw * 0.5
+    // Trim frame.
+    let f0 = side_point(cx, cy, w, d, yaw, 0u8, u - hw - 0.035, z0, 0.020)
+    let f1 = side_point(cx, cy, w, d, yaw, 0u8, u + hw + 0.035, z0, 0.020)
+    let f2 = side_point(cx, cy, w, d, yaw, 0u8, u + hw + 0.035, z0 + dh + 0.04, 0.020)
+    let f3 = side_point(cx, cy, w, d, yaw, 0u8, u - hw - 0.035, z0 + dh + 0.04, 0.020)
+    sc.face_d(layer, trim, n, f0, f1, f2, f3, 0.82, 0u8, wd - 0.050, mat_wood())
+    // Door leaf, darker toward the threshold.
+    let dcol = if phash(sd, 131u64) > 0.5 { rgb(100, 68, 48) } else { rgb(68, 86, 102) }
+    let l0 = side_point(cx, cy, w, d, yaw, 0u8, u - hw, z0, 0.026)
+    let l1 = side_point(cx, cy, w, d, yaw, 0u8, u + hw, z0, 0.026)
+    let l2 = side_point(cx, cy, w, d, yaw, 0u8, u + hw, z0 + dh, 0.026)
+    let l3 = side_point(cx, cy, w, d, yaw, 0u8, u - hw, z0 + dh, 0.026)
+    sc.quad_glow(layer, dcol, cscale(dcol, 0.78), dcol, cscale(dcol, 0.78), 0.0, 0.0, n, l0, l1, l2, l3, wd - 0.056, mat_seed(mat_wood(), sd))
+    // Threshold step.
+    let s0 = side_point(cx, cy, w, d, yaw, 0u8, u - hw - 0.06, z0 - 0.004, 0.062)
+    let s1 = side_point(cx, cy, w, d, yaw, 0u8, u + hw + 0.06, z0 - 0.004, 0.062)
+    let s2 = side_point(cx, cy, w, d, yaw, 0u8, u + hw + 0.06, z0 + 0.030, 0.062)
+    let s3 = side_point(cx, cy, w, d, yaw, 0u8, u - hw - 0.06, z0 + 0.030, 0.062)
+    sc.face_d(layer, cscale(trim, 0.90), n, s0, s1, s2, s3, 0.72, 0u8, wd - 0.060, mat_stone())
+}
+
+priv fn add_sign(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, w: f32, d: f32, yaw: f32,
+    u: f32, zc: f32, sw: f32, wd: f32, sd: u64,
+) {
+    let n = side_normal(yaw, 0u8)
+    let sh = 0.095
+    let col = if phash(sd, 141u64) > 0.5 { rgb(62, 82, 98) } else { rgb(124, 70, 62) }
+    let p0 = side_point(cx, cy, w, d, yaw, 0u8, u - sw * 0.5, zc - sh * 0.5, 0.026)
+    let p1 = side_point(cx, cy, w, d, yaw, 0u8, u + sw * 0.5, zc - sh * 0.5, 0.026)
+    let p2 = side_point(cx, cy, w, d, yaw, 0u8, u + sw * 0.5, zc + sh * 0.5, 0.026)
+    let p3 = side_point(cx, cy, w, d, yaw, 0u8, u - sw * 0.5, zc + sh * 0.5, 0.026)
+    sc.face_d(layer, col, n, p0, p1, p2, p3, 0.92, 0u8, wd - 0.058)
+    // Suggested lettering: three cream bars of varying width.
+    for k in 0..3u64 {
+        let bu = u - sw * 0.30 + k.to_f32() * sw * 0.26
+        let bw = sw * (0.12 + 0.05 * phash(sd, 143u64 + k))
+        let q0 = side_point(cx, cy, w, d, yaw, 0u8, bu - bw * 0.5, zc - 0.020, 0.032)
+        let q1 = side_point(cx, cy, w, d, yaw, 0u8, bu + bw * 0.5, zc - 0.020, 0.032)
+        let q2 = side_point(cx, cy, w, d, yaw, 0u8, bu + bw * 0.5, zc + 0.020, 0.032)
+        let q3 = side_point(cx, cy, w, d, yaw, 0u8, bu - bw * 0.5, zc + 0.020, 0.032)
+        sc.face_d(layer, rgb(244, 236, 214), n, q0, q1, q2, q3, 0.95, 0u8, wd - 0.064)
+    }
+}
+
+priv fn add_awning(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, w: f32, d: f32, yaw: f32,
+    u0: f32, u1: f32, z: f32, out: f32, drop: f32, c1: ui.Color, c2: ui.Color, stripes: u64,
+) {
+    for k in 0..stripes {
+        let ua = plerp(u0, u1, k.to_f32() / stripes.to_f32())
+        let ub = plerp(u0, u1, (k + 1u64).to_f32() / stripes.to_f32())
+        let a = side_point(cx, cy, w, d, yaw, 0u8, ua, z, 0.02)
+        let b = side_point(cx, cy, w, d, yaw, 0u8, ub, z, 0.02)
+        let c = side_point(cx, cy, w, d, yaw, 0u8, ub, z - drop, out)
+        let e = side_point(cx, cy, w, d, yaw, 0u8, ua, z - drop, out)
+        let col = if (k & 1u64) == 0u64 { c1 } else { c2 }
+        sc.paper_quad(layer, col, a, b, c, e, 0.06)
+    }
+}
+
+/// Windows, door, shutters, shopfront / sign / awning for a box's visible sides.
+/// `style` bits: 1 = shutters, 2 = shopfront (front only), 4 = door (front only).
+priv fn add_facade(
+    mut sc: Scene, layer: u16, t: f32, l: Light, trim: ui.Color,
+    cx: f32, cy: f32, z0: f32, w: f32, d: f32, h: f32, yaw: f32,
+    seed: u32, sides: u8, style: u8, top_z: f32,
+) {
+    let sd = seed.to_u64()
+    let shop = (style & 2u8) != 0u8
+    let shut = (style & 1u8) != 0u8
+    let door_style = (style & 4u8) != 0u8
+    let max_z = if top_z > 0.0 { top_z } else { z0 + h - 0.10 }
+    for s_i in 0..3u64 {
+        let side = if s_i == 0u64 { 0u8 } else if s_i == 1u64 { 1u8 } else { 3u8 }
+        let allowed = if side == 0u8 { (sides & 1u8) != 0u8 } else if side == 1u8 { (sides & 2u8) != 0u8 } else { (sides & 4u8) != 0u8 }
+        if !allowed { continue }
+        let len = if side == 0u8 { w } else { d }
+        let front = side == 0u8
+        let wall_ctr = side_point(cx, cy, w, d, yaw, side, 0.0, z0 + h * 0.5, 0.0)
+        let wd = sc.view_depth(wall_ctr)
+        let usable_w = len - 0.20
+        let cols_f = usable_w / 0.38 + 0.30
+        let cols = if cols_f < 1.0 { 1u64 } else if cols_f > 4.0 { 4u64 } else { cols_f.to_u64() }
+        let sp_c = usable_w / cols.to_f32()
+        let ww = pmin(0.22, sp_c * 0.58)
+        let is_shop = shop && front
+        let dh = pmin(0.36, h * 0.50)
+        let door_u = 0.0
+        let has_door = false
+        if front && door_style {
+            let sgn = if phash(sd, 91u64) > 0.5 { 1.0 } else { -1.0 }
+            door_u = sgn * (len * 0.5 - 0.22)
+            has_door = true
+            add_door(mut sc, layer, trim, cx, cy, w, d, yaw, door_u, z0, dh, wd, sd)
+        }
+        if is_shop {
+            let su0 = -len * 0.5 + 0.12
+            let su1 = len * 0.5 - 0.12
+            let sw_c = if has_door { -door_u * 0.42 } else { 0.0 }
+            let sw_w = pmin(len * 0.46, 0.66)
+            add_window(mut sc, layer, t, l, trim, cx, cy, w, d, yaw, 0u8, sw_c, z0 + 0.27, sw_w, 0.34, wd, sd + 777u64, false, false, true)
+            add_sign(mut sc, layer, cx, cy, w, d, yaw, 0.0, z0 + 0.615, pmin(len * 0.74, 0.95), wd, sd)
+            add_awning(mut sc, layer, cx, cy, w, d, yaw, su0, su1, z0 + 0.50, 0.26, 0.10, rgb(204, 96, 84), rgb(244, 236, 218), 4u64)
+        }
+        let start_z = z0 + (if is_shop { 0.76 } else { pmin(0.40, h * 0.42) })
+        let rows_f = (max_z - start_z - 0.18) / 0.54
+        let rows = if rows_f < 0.0 { 1u64 } else if rows_f > 2.0 { 3u64 } else { rows_f.to_u64() + 1u64 }
+        let wh = 0.31
+        for r in 0..rows {
+            let zc = start_z + r.to_f32() * 0.54
+            if zc + wh * 0.5 > max_z { continue }
+            for c in 0..cols {
+                let uc = if cols == 1u64 { 0.0 } else { -usable_w * 0.5 + (c.to_f32() + 0.5) * sp_c }
+                if front && r == 0u64 && has_door && !is_shop {
+                    if std.f32.abs(uc - door_u) < 0.27 { continue }
+                }
+                let hid = sd * 1000u64 + side.to_u64() * 100u64 + r * 10u64 + c
+                if phash(hid, 13u64) < 0.04 { continue }
+                let use_shut = shut && front && phash(hid, 19u64) > 0.2
+                add_window(mut sc, layer, t, l, trim, cx, cy, w, d, yaw, side, uc, zc, ww, wh, wd, hid, use_shut, front && r == 0u64, false)
+            }
+        }
+    }
+}
+
+// ── clock tower ──────────────────────────────────────────────────────────────────────────────
+priv fn add_clock_hands(
+    mut sc: Scene, layer: u16, t: f32, cx: f32, cy: f32, w: f32, d: f32, zc: f32, side: u8, rad: f32,
+) {
+    let eps = 0.055
+    let n = side_normal(0.0, side)
+    // Sweep from 11:58 toward 12:02 across the film.
+    let min_deg = -(12.0 - t * 0.2)
+    let hr_deg = 359.0 + t * 0.017
+    let min_a = min_deg * D2R
+    let hr_a = hr_deg * D2R
+    let ink = rgb(44, 38, 40)
+    // Depth measured on the face itself so the hands sit in front of the dial on every side.
+    let fc = side_point(cx, cy, w, d, 0.0, side, 0.0, zc, eps + 0.004)
+    let hd = sc.view_depth(fc)
+    // Hour hand.
+    let hu = std.f32.sin(hr_a)
+    let hv = std.f32.cos(hr_a)
+    let hpu = -hv
+    let hpv = hu
+    let hl = rad * 0.52
+    let hw = 0.022
+    let a0 = side_point(cx, cy, w, d, 0.0, side, -hpu * hw, zc - hpv * hw, eps)
+    let a1 = side_point(cx, cy, w, d, 0.0, side, hpu * hw, zc + hpv * hw, eps)
+    let a2 = side_point(cx, cy, w, d, 0.0, side, hu * hl + hpu * hw * 0.7, zc + hv * hl + hpv * hw * 0.7, eps)
+    let a3 = side_point(cx, cy, w, d, 0.0, side, hu * hl - hpu * hw * 0.7, zc + hv * hl - hpv * hw * 0.7, eps)
+    sc.face_emissive(layer, ink, ink, 0.0, n, a0, a1, a2, a3, hd - 0.075, mat_metal())
+    // Minute hand.
+    let mu = std.f32.sin(min_a)
+    let mv = std.f32.cos(min_a)
+    let mpu = -mv
+    let mpv = mu
+    let ml = rad * 0.80
+    let mw = 0.016
+    let b0 = side_point(cx, cy, w, d, 0.0, side, -mpu * mw, zc - mpv * mw, eps + 0.004)
+    let b1 = side_point(cx, cy, w, d, 0.0, side, mpu * mw, zc + mpv * mw, eps + 0.004)
+    let b2 = side_point(cx, cy, w, d, 0.0, side, mu * ml + mpu * mw * 0.6, zc + mv * ml + mpv * mw * 0.6, eps + 0.004)
+    let b3 = side_point(cx, cy, w, d, 0.0, side, mu * ml - mpu * mw * 0.6, zc + mv * ml - mpv * mw * 0.6, eps + 0.004)
+    sc.face_emissive(layer, ink, ink, 0.0, n, b0, b1, b2, b3, hd - 0.081, mat_metal())
+}
+
+priv fn add_clock_face(
+    mut sc: Scene, layer: u16, t: f32, l: Light, cx: f32, cy: f32, w: f32, d: f32, zc: f32, side: u8, rad: f32,
+) {
+    let eps = 0.045
+    let n = side_normal(0.0, side)
+    let face_base = rgb(240, 232, 212)
+    let face_glow = rgb(255, 238, 196)
+    let e = l.lamp * 0.70 + l.night * 0.10
+    let ctr = side_point(cx, cy, w, d, 0.0, side, 0.0, zc, eps)
+    // Skip faces turned away from the camera (saves budget and avoids overdraw).
+    let b = sc.basis
+    if n.x * (b.pos.x - ctr.x) + n.y * (b.pos.y - ctr.y) + n.z * (b.pos.z - ctr.z) <= 0.0 { return }
+    let segs = 8u64
+    let depth = sc.view_depth(ctr) - 0.06
+    // Dark folded-iron rim behind the dial so the face reads on every wall colour.
+    let rim = rgb(54, 50, 58)
+    let rad_r = rad + 0.034
+    for k in 0..segs {
+        let a0 = k.to_f32() / segs.to_f32() * 6.2831853 + 0.26
+        let a1 = (k + 1u64).to_f32() / segs.to_f32() * 6.2831853 + 0.26
+        let p0 = side_point(cx, cy, w, d, 0.0, side, std.f32.cos(a0) * rad_r, zc + std.f32.sin(a0) * rad_r, eps - 0.004)
+        let p1 = side_point(cx, cy, w, d, 0.0, side, std.f32.cos(a1) * rad_r, zc + std.f32.sin(a1) * rad_r, eps - 0.004)
+        sc.face_emissive(layer, rim, rim, 0.0, n, ctr, p0, p1, p1, depth + 0.004, mat_metal())
+    }
+    for k in 0..segs {
+        let a0 = k.to_f32() / segs.to_f32() * 6.2831853 + 0.26
+        let a1 = (k + 1u64).to_f32() / segs.to_f32() * 6.2831853 + 0.26
+        let p0 = side_point(cx, cy, w, d, 0.0, side, std.f32.cos(a0) * rad, zc + std.f32.sin(a0) * rad, eps)
+        let p1 = side_point(cx, cy, w, d, 0.0, side, std.f32.cos(a1) * rad, zc + std.f32.sin(a1) * rad, eps)
+        sc.face_emissive(layer, face_base, face_glow, e, n, ctr, p0, p1, p1, depth)
+    }
+    // Four cardinal ticks.
+    for k in 0..4u64 {
+        let a = k.to_f32() * 1.5707963
+        let du = std.f32.sin(a)
+        let dv = std.f32.cos(a)
+        let r0 = rad * 0.78
+        let r1 = rad * 0.92
+        let tw = 0.012
+        let q0 = side_point(cx, cy, w, d, 0.0, side, du * r0 - dv * tw, zc + dv * r0 + du * tw, eps + 0.002)
+        let q1 = side_point(cx, cy, w, d, 0.0, side, du * r0 + dv * tw, zc + dv * r0 - du * tw, eps + 0.002)
+        let q2 = side_point(cx, cy, w, d, 0.0, side, du * r1 + dv * tw, zc + dv * r1 - du * tw, eps + 0.002)
+        let q3 = side_point(cx, cy, w, d, 0.0, side, du * r1 - dv * tw, zc + dv * r1 + du * tw, eps + 0.002)
+        sc.face_emissive(layer, rgb(76, 66, 62), rgb(76, 66, 62), 0.0, n, q0, q1, q2, q3, depth - 0.01, mat_metal())
+    }
+    add_clock_hands(mut sc, layer, t, cx, cy, w, d, zc, side, rad)
+}
+
+fn add_clock_tower(mut sc: Scene, t: f32, l: Light, b: Bld) {
+    let layer = 6u16
+    let cx = b.x
+    let cy = b.y
+    let z0 = b.z0
+    let w = 1.02
+    let d = 1.02
+    let h = 2.92
+    let wc = wall_col(6u8)
+    let rc = roof_col(2u8)
+    let trim = trim_col(6u8)
+    let zt = z0 + h
+    let sd = b.seed.to_u64()
+    let fp = footprint(cx, cy, w, d, 0.0, z0)
+    add_cast_shadow(mut sc, 5u16, fp, z0, z0, h + 0.45, 0.92)
+    let wm = mat_seed(mat_plaster(), sd)
+    let rm = mat_seed(mat_roof(), sd)
+    add_wall_box(mut sc, layer, cx, cy, z0, w, d, h, 0.0, wc, 0.74, true, sd, wm, 0.90)
+    add_facade(mut sc, layer, t, l, trim, cx, cy, z0, w, d, h, 0.0, b.seed, 7u8, 4u8, z0 + 1.92)
+    // Clock faces on front, right and left.
+    let zc = z0 + 2.30
+    add_clock_face(mut sc, layer, t, l, cx, cy, w, d, zc, 0u8, 0.30)
+    add_clock_face(mut sc, layer, t, l, cx, cy, w, d, zc, 1u8, 0.30)
+    add_clock_face(mut sc, layer, t, l, cx, cy, w, d, zc, 3u8, 0.30)
+    // Cornice, pyramid roof, finial.
+    add_slab(mut sc, layer, cx, cy, zt, w + 0.18, d + 0.18, 0.11, 0.0, rc, cscale(rc, 0.84), rm, rm)
+    add_pyramid_roof(mut sc, layer, cx, cy, zt + 0.11, w + 0.02, d + 0.02, 0.66, 0.0, rc, 0.09, rm)
+    add_box(mut sc, layer, cx, cy, zt + 0.74, 0.05, 0.05, 0.36, 0.0, rgb(206, 176, 108), 0.9, true, 1u8, mat_brass())
+    // Small warm orb finial.
+    let orb = cmix(rgb(200, 170, 108), rgb(255, 236, 190), 0.4 + 0.5 * l.lamp)
+    let oc = v3(cx, cy, zt + 1.16)
+    for k in 0..6u64 {
+        let a0 = k.to_f32() / 6.0 * 6.2831853
+        let a1 = (k + 1u64).to_f32() / 6.0 * 6.2831853
+        let p0 = v3(oc.x + std.f32.cos(a0) * 0.075, oc.y + std.f32.sin(a0) * 0.075, oc.z)
+        let p1 = v3(oc.x + std.f32.cos(a1) * 0.075, oc.y + std.f32.sin(a1) * 0.075, oc.z)
+        sc.paper_tri(layer, orb, oc, p0, p1, 0.01)
+    }
+}
+
+// ── building shells, roofs and details ───────────────────────────────────────────────────────
+/// Shaded box with a paper-tone gradient per wall and a darker folded base course.
+fn add_wall_box(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, z0: f32, w: f32, d: f32, h: f32, yaw: f32,
+    col: ui.Color, ao_bot: f32, with_top: bool, sd: u64, mat: Mat = mat_paper(), ao_top: f32 = 1.0,
+) {
+    let f = footprint(cx, cy, w, d, yaw, z0)
+    let zt = z0 + h
+    let t = footprint(cx, cy, w, d, yaw, zt)
+    let dirs: [V3; 4] = [v3(0.0, -1.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(-1.0, 0.0, 0.0)]
+    let c = std.f32.cos(yaw)
+    let s = std.f32.sin(yaw)
+    let hb = pmin(0.11, h * 0.16)
+    for i in 0..4u64 {
+        let j = (i + 1u64) % 4u64
+        let ld = dirs[i]
+        let n = v3(ld.x * c - ld.y * s, ld.x * s + ld.y * c, 0.0)
+        let mid = vlerp(vlerp(f[i], f[j], 0.5), vlerp(t[i], t[j], 0.5), 0.5)
+        let dep = sc.view_depth(mid)
+        sc.wall(layer, col, n, f[i], f[j], t[j], t[i], ao_bot, 1u8, dep, sd * 16u64 + i, mat, ao_top)
+        let bt0 = v3(f[i].x, f[i].y, z0 + hb)
+        let bt1 = v3(f[j].x, f[j].y, z0 + hb)
+        sc.wall(layer, cscale(col, 0.80), n, f[i], f[j], bt1, bt0, 0.86, 1u8, dep - 0.004, sd * 16u64 + 8u64 + i, mat, 0.94)
+    }
+    if with_top {
+        sc.face(layer, cscale(col, 0.92), v3(0.0, 0.0, 1.0), t[0], t[1], t[2], t[3], 1.0, 0u8, mat_paper())
+    }
+}
+
+/// Rooftop clutter: water tank on a base (kind 3) or stair bulkhead + vent pipe.
+priv fn add_roof_clutter(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, z: f32, w: f32, d: f32, yaw: f32, rc: ui.Color, sd: u64, kind: u8,
+) {
+    let ox = phash_range(sd, 161u64, -0.22, 0.22) * w
+    let oy = phash_range(sd, 163u64, -0.18, 0.18) * d
+    if kind == 3u8 {
+        add_box(mut sc, layer, cx + ox, cy + oy, z, 0.34, 0.34, 0.07, yaw, rgb(120, 110, 100), 0.85, true, 1u8, mat_brick())
+        add_cylinder(mut sc, layer, cx + ox, cy + oy, z + 0.07, 0.15, 0.28, 6u64, 0.0, rgb(128, 138, 146), rgb(160, 170, 176), 0.84, true, 1u8, mat_metal(), mat_metal())
+    } else {
+        add_box(mut sc, layer, cx + ox, cy + oy, z, 0.30, 0.26, 0.20, yaw + 0.1, cscale(rc, 0.92), 0.86, true, 1u8, mat_plaster(), 0.90)
+        add_box(mut sc, layer, cx - ox * 0.8, cy - oy * 0.6, z, 0.08, 0.08, 0.26, yaw, rgb(96, 98, 104), 0.9, true, 1u8, mat_metal())
+    }
+}
+
+priv fn add_chimney(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, zt: f32, rise: f32, w: f32, d: f32, yaw: f32,
+    along_x: bool, sd: u64,
+) {
+    let brick = rgb(158, 94, 76)
+    let off = phash_range(sd, 171u64, -0.22, 0.22)
+    let lx = if along_x { off * w } else { 0.0 }
+    let ly = if along_x { 0.0 } else { off * d }
+    let (px, py) = rot_xy(lx, ly, yaw)
+    let zc = zt + rise * 0.60
+    let bm = mat_seed(mat_brick(), sd + 3u64)
+    add_box(mut sc, layer, cx + px, cy + py, zc, 0.15, 0.15, 0.38, yaw, brick, 0.84, true, 1u8, bm, 0.88)
+    add_box(mut sc, layer, cx + px, cy + py, zc + 0.38, 0.20, 0.20, 0.05, yaw, cscale(brick, 0.82), 0.9, true, 1u8, mat_stone())
+}
+
+priv fn add_balcony(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, w: f32, d: f32, yaw: f32, z: f32, trim: ui.Color,
+) {
+    let bw = w * 0.62
+    let out = 0.27
+    // Soft shadow the slab throws onto the wall beneath it.
+    let sh_c = clin(0.02, 0.025, 0.035, 0.36)
+    let s0 = rotzx(-bw * 0.5 - 0.03, -d * 0.5 - 0.006, cx, cy, yaw, z - 0.12)
+    let s1 = rotzx(bw * 0.5 + 0.03, -d * 0.5 - 0.006, cx, cy, yaw, z - 0.12)
+    let s2 = rotzx(bw * 0.5 + 0.03, -d * 0.5 - 0.006, cx, cy, yaw, z)
+    let s3 = rotzx(-bw * 0.5 - 0.03, -d * 0.5 - 0.006, cx, cy, yaw, z)
+    let sdep = sc.view_depth(v3(cx, cy, z - 0.06)) - 0.05
+    sc.flat_d(layer, s0, s1, s2, s3, sh_c, sh_c, sh_c, sh_c, sdep)
+    // Floor slab with a darker folded fascia.
+    let (ox, oy) = rot_xy(0.0, -d * 0.5 - out * 0.5, yaw)
+    add_slab(mut sc, layer, cx + ox, cy + oy, z, bw, out, 0.07, yaw, trim, cscale(trim, 0.70), mat_stone(), mat_stone())
+    // Wrought-iron railing: handrail plus three balusters.
+    let rail = rgb(52, 58, 68)
+    let fy = -d * 0.5 - out + 0.035
+    let zr = z + 0.07
+    let r0 = rotzx(-bw * 0.5 + 0.03, fy, cx, cy, yaw, zr + 0.24)
+    let r1 = rotzx(bw * 0.5 - 0.03, fy, cx, cy, yaw, zr + 0.24)
+    add_beam(mut sc, layer, r0, r1, 0.020, rail, 0.92, 1u8, mat_metal())
+    for k in 0..3u64 {
+        let bx = -bw * 0.5 + 0.03 + (bw - 0.06) * (k.to_f32() / 2.0)
+        let p0 = rotzx(bx, fy, cx, cy, yaw, zr)
+        let p1 = rotzx(bx, fy, cx, cy, yaw, zr + 0.24)
+        add_beam(mut sc, layer, p0, p1, 0.015, rail, 0.92, 1u8, mat_metal())
+    }
+}
+
+fn add_building(mut sc: Scene, t: f32, l: Light, b: Bld) {
+    if b.kind == 9u8 {
+        add_clock_tower(mut sc, t, l, b)
+        return
+    }
+    let layer = 6u16
+    let wc = wall_col(b.wall)
+    let rc = roof_col(b.roof)
+    let trim = trim_col(b.wall)
+    let cx = b.x
+    let cy = b.y
+    let z0 = b.z0
+    let fp = footprint(cx, cy, b.w, b.d, b.yaw, z0)
+    let zt = z0 + b.h
+    let sd = b.seed.to_u64()
+    let shut = phash(sd, 61u64) > 0.72
+    // PBR wall + roof material per building (brick, clapboard or plaster; shingled roof).
+    let wk = phash(sd, 51u64)
+    let wm = if wk < 0.32 { mat_seed(mat_brick(), sd) } else if wk < 0.66 { mat_seed(mat_siding(), sd) } else { mat_seed(mat_plaster(), sd) }
+    let rm = mat_seed(mat_roof(), sd + 11u64)
+    if b.kind == 5u8 {
+        // Stepped block: lower terrace + set-back upper storey.
+        let h1 = b.h * 0.56
+        let h2 = b.h * 0.44
+        let w2 = b.w * 0.64
+        let d2 = b.d * 0.64
+        let ox = phash_range(sd, 41u64, -0.10, 0.10) * b.w
+        let oy = phash_range(sd, 43u64, -0.08, 0.08) * b.d
+        let style1 = if shut { 5u8 } else { 4u8 }
+        add_cast_shadow(mut sc, 5u16, fp, z0, z0, b.h + 0.14, 0.88)
+        add_wall_box(mut sc, layer, cx, cy, z0, b.w, b.d, h1, b.yaw, wc, 0.72, true, sd, wm, 0.90)
+        add_facade(mut sc, layer, t, l, trim, cx, cy, z0, b.w, b.d, h1, b.yaw, b.seed, 7u8, style1, 0.0)
+        add_wall_box(mut sc, layer, cx + ox, cy + oy, zt - h2, w2, d2, h2, b.yaw, cscale(wc, 1.04), 0.82, true, sd + 7u64, wm, 0.92)
+        add_facade(mut sc, layer, t, l, trim, cx + ox, cy + oy, zt - h2, w2, d2, h2, b.yaw, b.seed + 31u32, 7u8, 0u8, 0.0)
+        add_slab(mut sc, layer, cx + ox, cy + oy, zt, w2 + 0.12, d2 + 0.12, 0.08, b.yaw, rc, cscale(rc, 0.80), rm, rm)
+        add_roof_clutter(mut sc, layer, cx + ox, cy + oy, zt + 0.08, w2, d2, b.yaw, rc, sd, 0u8)
+    } else if b.kind == 1u8 || b.kind == 2u8 || b.kind == 7u8 || b.kind == 8u8 {
+        // Gabled house / steep townhouse / balcony house.
+        let along_x = b.kind == 1u8 || b.kind == 8u8
+        let steep = if b.kind == 7u8 { 1.45 } else { 1.0 }
+        let rise = (0.27 * pmin(b.w, b.d) + 0.12) * steep
+        let style = if b.kind == 7u8 || b.kind == 8u8 || shut { 5u8 } else { 4u8 }
+        add_cast_shadow(mut sc, 5u16, fp, z0, z0, b.h + rise * 0.55, 0.88)
+        add_wall_box(mut sc, layer, cx, cy, z0, b.w, b.d, b.h, b.yaw, wc, 0.72, false, sd, wm, 0.80)
+        add_gable_roof(mut sc, layer, cx, cy, zt, b.w, b.d, rise, b.yaw, along_x, rc, wc, 0.075, rm, wm)
+        add_facade(mut sc, layer, t, l, trim, cx, cy, z0, b.w, b.d, b.h, b.yaw, b.seed, 7u8, style, 0.0)
+        if phash(sd, 151u64) > 0.55 { add_chimney(mut sc, layer, cx, cy, zt, rise, b.w, b.d, b.yaw, along_x, sd) }
+        if b.kind == 8u8 { add_balcony(mut sc, layer, cx, cy, b.w, b.d, b.yaw, z0 + 0.66, trim) }
+    } else if b.kind == 4u8 {
+        // Pavilion with folded pyramid roof and a brass finial.
+        let rise = 0.46 * pmin(b.w, b.d) + 0.14
+        let style = if shut { 5u8 } else { 4u8 }
+        add_cast_shadow(mut sc, 5u16, fp, z0, z0, b.h + rise * 0.5, 0.86)
+        add_wall_box(mut sc, layer, cx, cy, z0, b.w, b.d, b.h, b.yaw, wc, 0.72, true, sd, wm, 0.84)
+        add_pyramid_roof(mut sc, layer, cx, cy, zt, b.w, b.d, rise, b.yaw, rc, 0.09, rm)
+        add_facade(mut sc, layer, t, l, trim, cx, cy, z0, b.w, b.d, b.h, b.yaw, b.seed, 7u8, style, 0.0)
+        add_cone(mut sc, layer, cx, cy, zt + rise, 0.055, 0.14, 4u64, 0.785, cmix(rc, rgb(232, 212, 160), 0.55), 0.95, 0u8, mat_brass())
+    } else if b.kind == 6u8 {
+        // Shop / townhouse with striped awning, signboard and glowing shop window.
+        let rise = 0.27 * pmin(b.w, b.d) + 0.12
+        add_cast_shadow(mut sc, 5u16, fp, z0, z0, b.h + rise * 0.55, 0.88)
+        add_wall_box(mut sc, layer, cx, cy, z0, b.w, b.d, b.h, b.yaw, wc, 0.72, false, sd, wm, 0.80)
+        add_gable_roof(mut sc, layer, cx, cy, zt, b.w, b.d, rise, b.yaw, true, rc, wc, 0.075, rm, wm)
+        add_facade(mut sc, layer, t, l, trim, cx, cy, z0, b.w, b.d, b.h, b.yaw, b.seed, 7u8, 6u8, 0.0)
+        if phash(sd, 151u64) > 0.55 { add_chimney(mut sc, layer, cx, cy, zt, rise, b.w, b.d, b.yaw, true, sd) }
+    } else {
+        // Flat-roof block with cornice slab and rooftop clutter.
+        let style = if shut { 5u8 } else { 4u8 }
+        add_cast_shadow(mut sc, 5u16, fp, z0, z0, b.h + 0.16, 0.88)
+        add_wall_box(mut sc, layer, cx, cy, z0, b.w, b.d, b.h, b.yaw, wc, 0.72, true, sd, wm, 0.88)
+        add_slab(mut sc, layer, cx, cy, zt, b.w + 0.12, b.d + 0.12, 0.09, b.yaw, rc, cscale(rc, 0.80), rm, rm)
+        add_facade(mut sc, layer, t, l, trim, cx, cy, z0, b.w, b.d, b.h, b.yaw, b.seed, 7u8, style, 0.0)
+        add_roof_clutter(mut sc, layer, cx, cy, zt + 0.09, b.w, b.d, b.yaw, rc, sd, b.kind)
+    }
+}
+
+// ── origami trees, bushes, street lamps, bunting ─────────────────────────────────────────────
+/// Lower half of a faceted paper canopy: base ring at `zb`, folded faces meeting at a hanging apex.
+priv fn add_crown_under(
+    mut sc: Scene, layer: u16, cx: f32, cy: f32, zb: f32, r: f32, h: f32, segs: u64, yaw: f32,
+    col: ui.Color, ao: f32, cull: u8, mat: Mat = mat_foliage(),
+) {
+    let apex = v3(cx, cy, zb - h)
+    for i in 0..segs {
+        let a0 = i.to_f32() / segs.to_f32() * 6.2831853
+        let a1 = (i + 1u64).to_f32() / segs.to_f32() * 6.2831853
+        let b0 = rotzx(std.f32.cos(a0) * r, std.f32.sin(a0) * r, cx, cy, yaw, zb)
+        let b1 = rotzx(std.f32.cos(a1) * r, std.f32.sin(a1) * r, cx, cy, yaw, zb)
+        let am = (a0 + a1) * 0.5
+        let rim_mid = rotzx(std.f32.cos(am) * r, std.f32.sin(am) * r, cx, cy, yaw, zb)
+        let edge = vnorm(vcross(vsub(b1, b0), vsub(apex, b0)))
+        let outward = vsub(rim_mid, v3(cx, cy, zb - h * 0.25))
+        let n = if vdot(edge, outward) < 0.0 { vmul(edge, -1.0) } else { edge }
+        sc.tri(layer, col, n, b0, b1, apex, ao, cull, mat)
+    }
+}
+
+fn add_tree(mut sc: Scene, layer: u16, x: f32, y: f32, z0: f32, size: f32, col: ui.Color, seed: u64) {
+    let bark = rgb(100, 74, 54)
+    let bark_top = rgb(124, 94, 70)
+    let yaw = phash(seed, 601u64) * 1.5
+    let broad = (seed % 2u64) == 1u64
+    let bm = mat_seed(mat_wood(), seed)
+    let fm = mat_seed(mat_foliage(), seed * 3u64 + 1u64)
+    if broad {
+        // Broadleaf: slim trunk under a two-tone faceted crown plus a smaller side lobe.
+        add_cylinder(mut sc, layer, x, y, z0, 0.050 * size, 0.50 * size, 5u64, yaw, bark, bark_top, 0.68, false, 1u8, bm, bm)
+        let cz = z0 + 0.46 * size
+        let r = (0.34 + 0.05 * phash(seed, 607u64)) * size
+        let h = (0.40 + 0.05 * phash(seed, 609u64)) * size
+        add_crown_under(mut sc, layer, x, y, cz + 0.05 * size, r * 0.96, 0.17 * size, 6u64, yaw, cscale(col, 0.76), 0.60, 1u8, fm)
+        add_cone(mut sc, layer, x, y, cz, r, h, 6u64, yaw, cscale(col, 1.02), 0.72, 1u8, fm)
+        let lx = x + std.f32.cos(yaw + 0.7) * 0.52 * r
+        let ly = y + std.f32.sin(yaw + 0.7) * 0.52 * r
+        add_crown_under(mut sc, layer, lx, ly, cz + 0.02 * size, r * 0.60, 0.10 * size, 5u64, yaw + 0.4, cscale(col, 0.84), 0.60, 1u8, fm)
+        add_cone(mut sc, layer, lx, ly, cz - 0.03 * size, r * 0.62, h * 0.58, 5u64, yaw + 0.4, cmix(col, rgb(152, 168, 112), 0.28), 0.72, 1u8, fm)
+    } else {
+        // Conifer: four wide overlapping folded tiers shrinking to a bright tip.
+        add_cylinder(mut sc, layer, x, y, z0, 0.046 * size, 0.40 * size, 5u64, yaw, bark, bark_top, 0.68, false, 1u8, bm, bm)
+        for j in 0..4u64 {
+            let fj = j.to_f32()
+            let bz = z0 + (0.16 + 0.185 * fj) * size
+            let r = (0.38 - 0.072 * fj) * size
+            let h = (0.36 - 0.02 * fj) * size
+            let jx = phash_range(seed * 7u64 + j, 621u64, -0.03, 0.03) * size
+            let jy = phash_range(seed * 7u64 + j, 623u64, -0.03, 0.03) * size
+            let tc = cmix(cscale(col, 0.82 + 0.075 * fj), rgb(156, 172, 112), 0.10 * fj)
+            add_cone(mut sc, layer, x + jx, y + jy, bz, r, h, 5u64, yaw + fj * 0.57, tc, 0.66 + 0.05 * fj, 1u8, fm)
+        }
+    }
+    let l = sc.light
+    let kz = pmax(l.key_dir.z, 0.12)
+    let sx = -l.key_dir.x / kz * 0.28 * size
+    let sy = -l.key_dir.y / kz * 0.28 * size
+    add_blob_shadow(mut sc, 5u16, x + sx * 0.5, y + sy * 0.5, 0.30 * size, 0.26 * size, z0 + 0.003, 0.30)
+}
+
+fn add_bush(mut sc: Scene, layer: u16, x: f32, y: f32, z0: f32, r: f32, col: ui.Color, seed: u64) {
+    let yaw = phash(seed, 611u64) * 1.5
+    let fm = mat_seed(mat_foliage(), seed * 5u64 + 2u64)
+    // Low rounded shrub: dark folded base, brighter sunlit top, plus a small side lobe.
+    add_crown_under(mut sc, layer, x, y, z0 + r * 0.46, r * 1.02, r * 0.24, 6u64, yaw, cscale(col, 0.74), 0.60, 1u8, fm)
+    add_cone(mut sc, layer, x, y, z0 + r * 0.34, r * 1.04, r * 0.86, 6u64, yaw, col, 0.70, 1u8, fm)
+    add_cone(mut sc, layer, x + r * 0.52, y + r * 0.10, z0 + r * 0.22, r * 0.62, r * 0.62, 5u64, yaw + 0.7, cscale(col, 1.10), 0.72, 1u8, fm)
+}
+
+pub const LAMP_A_X: f32 = -4.45
+pub const LAMP_A_Y: f32 = -2.28
+pub const LAMP_B_X: f32 = 1.05
+pub const LAMP_B_Y: f32 = -2.42
+const LAMP_H: f32 = 1.82
+
+fn add_lamp_post(mut sc: Scene, t: f32, l: Light, x: f32, y: f32, z0: f32) {
+    let layer = 6u16
+    let metal = rgb(42, 50, 56)
+    let brass = rgb(170, 138, 86)
+    let hl = z0 + LAMP_H
+    let lit = 0.10 + 0.90 * l.lamp
+    // Warm pool of light on the ground when the lamps are on: a soft outer wash plus a
+    // hotter inner core, clipped to the south bank so it never spills across the river.
+    if l.lamp > 0.01 {
+        let pc = v3(x + 0.15, y - 0.10, z0 + 0.006)
+        let segs = 8u64
+        let pd = sc.view_depth(pc) - 0.03
+        for ring in 0..2u64 {
+            let rx = if ring == 0u64 { 1.12 } else { 0.60 }
+            let ry = if ring == 0u64 { 0.74 } else { 0.42 }
+            let a_c = if ring == 0u64 { 0.50 * l.lamp } else { 0.84 * l.lamp }
+            let glow = clin(1.0, 0.66, 0.24, a_c)
+            let zero = clin(1.0, 0.66, 0.24, 0.0)
+            let rd = pd - ring.to_f32() * 0.004
+            for k in 0..segs {
+                let a0 = k.to_f32() / segs.to_f32() * 6.2831853
+                let a1 = (k + 1u64).to_f32() / segs.to_f32() * 6.2831853
+                let r0 = v3(pc.x + std.f32.cos(a0) * rx, pc.y + std.f32.sin(a0) * ry, pc.z)
+                let r1 = v3(pc.x + std.f32.cos(a1) * rx, pc.y + std.f32.sin(a1) * ry, pc.z)
+                sc.flat_d(5u16, pc, r0, r1, r1, glow, zero, zero, zero, rd)
+            }
+        }
+    }
+    // Contact shadow (kept light — the lamp's own pool washes most of it out).
+    add_blob_shadow(mut sc, 5u16, x + 0.10, y - 0.10, 0.19, 0.15, z0 + 0.003, 0.20)
+    // Cast-iron foot.
+    add_cylinder(mut sc, layer, x, y, z0, 0.125, 0.09, 6u64, 0.0, metal, metal, 0.78, true, 1u8, mat_metal(), mat_metal())
+    // Tapered pole.
+    add_beam(mut sc, layer, v3(x, y, z0 + 0.09), v3(x, y, hl - 0.24), 0.030, metal, 0.84, 1u8, mat_metal())
+    // Brass collar ring.
+    add_cylinder(mut sc, layer, x, y, z0 + 0.56, 0.055, 0.045, 6u64, 0.0, brass, brass, 0.9, false, 1u8, mat_brass(), mat_brass())
+    // Lantern: four tapered glass panes glowing from within, with corner ribs.
+    let r_bot = 0.135
+    let r_top = 0.10
+    let zl0 = hl - 0.24
+    let zl1 = hl + 0.14
+    let gcol_t = cmix(rgb(228, 220, 200), rgb(255, 196, 112), lit)
+    let gcol_b = cmix(rgb(214, 206, 186), rgb(255, 232, 168), lit)
+    let glow_t = cmix(rgb(255, 200, 120), rgb(255, 186, 96), l.night)
+    let glow_b = rgb(255, 234, 176)
+    let e_t = lit * 0.86
+    let e_b = lit * 0.98
+    for k in 0..4u64 {
+        let a0 = k.to_f32() * 1.5707963 + 0.7853982
+        let a1 = (k + 1u64).to_f32() * 1.5707963 + 0.7853982
+        let am = (a0 + a1) * 0.5
+        let n = v3(std.f32.cos(am), std.f32.sin(am), 0.0)
+        let b0 = v3(x + std.f32.cos(a0) * r_bot, y + std.f32.sin(a0) * r_bot, zl0)
+        let b1 = v3(x + std.f32.cos(a1) * r_bot, y + std.f32.sin(a1) * r_bot, zl0)
+        let t0 = v3(x + std.f32.cos(a0) * r_top, y + std.f32.sin(a0) * r_top, zl1)
+        let t1 = v3(x + std.f32.cos(a1) * r_top, y + std.f32.sin(a1) * r_top, zl1)
+        let d = sc.view_depth(v3(x, y, (zl0 + zl1) * 0.5)) - 0.02
+        sc.quad_glow(layer, gcol_t, gcol_b, glow_t, glow_b, e_t, e_b, n, b0, b1, t1, t0, d, mat_glass())
+        // Corner rib (thin dark strip along the corner).
+        let c0 = v3(x + std.f32.cos(a0) * r_bot, y + std.f32.sin(a0) * r_bot, zl0)
+        let c1 = v3(x + std.f32.cos(a0) * r_top, y + std.f32.sin(a0) * r_top, zl1)
+        let nr = v3(std.f32.cos(a0), std.f32.sin(a0), 0.0)
+        let rw = 0.017
+        let p0 = vadd(c0, v3(-std.f32.sin(a0) * rw, std.f32.cos(a0) * rw, 0.0))
+        let p1 = vadd(c0, v3(std.f32.sin(a0) * rw, -std.f32.cos(a0) * rw, 0.0))
+        let p2 = vadd(c1, v3(std.f32.sin(a0) * rw, -std.f32.cos(a0) * rw, 0.0))
+        let p3 = vadd(c1, v3(-std.f32.sin(a0) * rw, std.f32.cos(a0) * rw, 0.0))
+        sc.face_d(layer, metal, nr, p0, p1, p2, p3, 0.95, 0u8, d - 0.02, mat_metal())
+    }
+    // Lantern cap (4-sided pyramid) + brass finial.
+    add_cone(mut sc, layer, x, y, zl1, 0.155, 0.12, 4u64, 0.785, metal, 0.92, 1u8, mat_metal())
+    add_cone(mut sc, layer, x, y, zl1 + 0.12, 0.03, 0.09, 4u64, 0.785, brass, 0.95, 1u8, mat_brass())
+    // Halo billboards (wide soft + small hot core).
+    let g = l.lamp * 0.70 + l.night * 0.16
+    if g > 0.02 {
+        add_billboard_glow(mut sc, 7u16, v3(x, y - 0.05, hl - 0.05), 0.62, clin(1.0, 0.80, 0.48, 0.30 * g), 8u64)
+        add_billboard_glow(mut sc, 7u16, v3(x, y - 0.08, hl - 0.05), 0.22, clin(1.0, 0.90, 0.70, 0.34 * g), 6u64)
+    }
+    let _ = t
+}
+
+pub fn bunting_ends() -> (V3, V3) {
+    let a = v3(LAMP_A_X, LAMP_A_Y, BASE_Z + LAMP_H - 0.04)
+    let b = v3(LAMP_B_X, LAMP_B_Y, BASE_Z + LAMP_H - 0.04)
+    (a, b)
+}
+
+fn bunting_pt(a: V3, b: V3, u: f32, sag: f32) -> V3 {
+    let p = vlerp(a, b, u)
+    v3(p.x, p.y, p.z - sag * 4.0 * u * (1.0 - u))
+}
+
+pub fn add_bunting(mut sc: Scene, t: f32, l: Light) {
+    let (a, b) = bunting_ends()
+    let sag = 0.30
+    let n = 13u64
+    let cols: [ui.Color; 4] = [rgb(212, 130, 96), rgb(222, 170, 86), rgb(76, 128, 134), rgb(244, 236, 220)]
+    let _ = l
+    for i in 0..n {
+        let u0 = (i.to_f32() + 0.5) / n.to_f32()
+        let p0 = bunting_pt(a, b, u0 - 0.5 / n.to_f32(), sag)
+        let p1 = bunting_pt(a, b, u0 + 0.5 / n.to_f32(), sag)
+        let sway = std.f32.sin(t * 2.1 + i.to_f32() * 0.9) * 0.11
+        let len = 0.19
+        let tip = vadd(vlerp(p0, p1, 0.5), v3(sway, 0.03 * std.f32.sin(t * 1.7 + i.to_f32()), -len))
+        let col = cols[(i % 4u64)]
+        // Each pennant is folded along its centre line: two facets catch the light differently.
+        let mid = vlerp(p0, p1, 0.5)
+        sc.paper_tri(7u16, col, p0, mid, tip, 0.02)
+        sc.paper_tri(7u16, cscale(col, 0.84), mid, p1, tip, 0.025)
+    }
+}
+
+/// Bunting string (canvas stroke).
+pub fn draw_bunting_string(mut c: ui.canvas.Ctx, cam: Cam) {
+    let b = cam_basis(cam, 960.0, 540.0)
+    let (a, e) = bunting_ends()
+    let st = ui.canvas.StrokeStyle { width: 0.9, ink: ui.Color.srgb(70u8, 62u8, 54u8, 0.85), caps: ui.CAP_ROUND }
+    let prev = project(b, bunting_pt(a, e, 0.0, 0.30))
+    if !prev.ok { return }
+    for i in 1..13u64 {
+        let p = project(b, bunting_pt(a, e, i.to_f32() / 12.0, 0.30))
+        if p.ok {
+            c.line(ui.canvas.Pt.new(prev.x, prev.y), ui.canvas.Pt.new(p.x, p.y), st)
+            prev = p
+        }
+    }
+}
+
+// ── the city assembly ────────────────────────────────────────────────────────────────────────
+priv fn add_road(mut sc: Scene, x0: f32, y0: f32, x1: f32, y1: f32, z: f32, col: ui.Color, mat: Mat = mat_asphalt()) {
+    let up = v3(0.0, 0.0, 1.0)
+    let a = v3(x0, y0, z)
+    let b = v3(x1, y0, z)
+    let c = v3(x1, y1, z)
+    let d = v3(x0, y1, z)
+    sc.face(5u16, col, up, a, b, c, d, 1.0, 0u8, mat)
+}
+
+pub fn build_city(mut sc: Scene, t: f32, l: Light) {
+    // Plinth base slab + its shadow on the desk.
+    let base_fp = footprint(0.0, 0.45, 13.0, 8.4, 0.0, 0.0)
+    add_cast_shadow(mut sc, 3u16, base_fp, 0.0, 0.0, BASE_Z, 0.62)
+    let top_col = rgb(228, 216, 192)
+    let side_col = rgb(238, 230, 212)
+    let mstone = mat_seed(mat_stone(), 9u64)
+    add_slab(mut sc, 4u16, 0.0, 0.45, 0.0, 13.0, 8.4, BASE_Z, 0.0, top_col, side_col, mstone, mstone)
+
+    // Contour-paper hill at the back left.
+    add_plate(mut sc, 4u16, -4.85, 3.50, 1.55, 1.00, 0.54, 0.12, 14u64, rgb(150, 166, 130), rgb(128, 144, 110), 611u64)
+    add_plate(mut sc, 4u16, -4.85, 3.55, 1.38, 0.70, 0.66, 0.12, 12u64, rgb(134, 152, 118), rgb(114, 132, 100), 613u64)
+    add_plate(mut sc, 4u16, -4.70, 3.92, 0.95, 0.50, 0.78, 0.12, 10u64, rgb(118, 138, 106), rgb(100, 120, 90), 615u64)
+
+    // Paved street network: main street, bridge road and east cross street, each with kerbs.
+    let road = rgb(156, 146, 138)
+    let road_dark = rgb(142, 132, 126)
+    let kerb = rgb(216, 206, 186)
+    let dash = rgb(240, 230, 206)
+    let zr = 0.426
+    let mk = mat_seed(mat_stone(), 13u64)
+    // Main street (east-west) with kerbs.
+    add_road(mut sc, -6.05, 1.30, 6.05, 2.04, zr, road)
+    add_road(mut sc, -6.05, 1.21, 6.05, 1.30, zr, kerb, mk)
+    add_road(mut sc, -6.05, 2.04, 6.05, 2.13, zr, kerb, mk)
+    // Bridge road (south to north) with kerbs on both sides.
+    add_road(mut sc, -2.98, -3.55, -2.18, 4.25, zr, road)
+    add_road(mut sc, -3.07, -3.55, -2.98, 1.21, zr, kerb, mk)
+    add_road(mut sc, -2.18, -3.55, -2.09, 1.21, zr, kerb, mk)
+    add_road(mut sc, -3.07, 2.13, -2.98, 4.25, zr, kerb, mk)
+    add_road(mut sc, -2.18, 2.13, -2.09, 4.25, zr, kerb, mk)
+    // East cross street with kerbs.
+    add_road(mut sc, 3.72, -0.40, 4.36, 4.25, zr, road)
+    add_road(mut sc, 3.63, -0.40, 3.72, 1.21, zr, kerb, mk)
+    add_road(mut sc, 4.36, -0.40, 4.45, 1.21, zr, kerb, mk)
+    add_road(mut sc, 3.63, 2.13, 3.72, 4.25, zr, kerb, mk)
+    add_road(mut sc, 4.36, 2.13, 4.45, 4.25, zr, kerb, mk)
+    // Resurfaced patches for texture.
+    add_road(mut sc, -1.90, 1.42, -0.60, 1.60, zr + 0.001, road_dark)
+    add_road(mut sc, 1.60, 1.82, 2.90, 1.97, zr + 0.001, road_dark)
+    add_road(mut sc, -2.96, 2.75, -2.20, 3.20, zr + 0.001, road_dark)
+    add_road(mut sc, 3.74, 0.10, 4.34, 0.55, zr + 0.001, road_dark)
+    // Main street centre dashes (skipping the two junctions).
+    for k in 0..16u64 {
+        let dx = -5.85 + k.to_f32() * 0.78
+        if dx > -3.30 && dx < -1.80 { continue }
+        if dx > 3.40 && dx < 4.60 { continue }
+        add_road(mut sc, dx, 1.645, dx + 0.38, 1.695, zr + 0.006, dash)
+    }
+    // Bridge road dashes (skipping the river and the main-street junction).
+    for k in 0..12u64 {
+        let dy = -3.35 + k.to_f32() * 0.68
+        if dy > -2.00 && dy < -0.10 { continue }
+        if dy > 1.15 && dy < 2.20 { continue }
+        add_road(mut sc, -2.605, dy, -2.555, dy + 0.34, zr + 0.006, dash)
+    }
+    // East cross street dashes.
+    for k in 0..9u64 {
+        let dy = -0.28 + k.to_f32() * 0.52
+        if dy > 1.15 && dy < 2.20 { continue }
+        add_road(mut sc, 4.015, dy, 4.065, dy + 0.26, zr + 0.006, dash)
+    }
+    // Zebra crossing over the bridge road just south of the main street.
+    for k in 0..4u64 {
+        let yy = 0.58 + k.to_f32() * 0.135
+        add_road(mut sc, -2.92, yy, -2.24, yy + 0.068, zr + 0.007, dash)
+    }
+
+    // River, drifting boat, bridge.
+    add_river(mut sc, t, l)
+    add_boat(mut sc, t, l)
+    let bx = -2.58
+    add_blob_shadow(mut sc, 5u16, bx + 0.18, -1.10, 0.62, 1.10, 0.440, 0.30)
+    add_slab(mut sc, 6u16, bx, -1.12, 0.50, 0.94, 2.30, 0.09, 0.0, road, rgb(190, 178, 156), mat_asphalt(), mk)
+    // Deck kerbs.
+    add_road(mut sc, bx - 0.47, -2.25, bx - 0.40, -0.01, 0.591, kerb, mk)
+    add_road(mut sc, bx + 0.40, -2.25, bx + 0.47, -0.01, 0.591, kerb, mk)
+    // Railings: 4 corner posts + two top rails.
+    let rail_c = rgb(112, 92, 72)
+    let mwood = mat_seed(mat_wood(), 21u64)
+    for k in 0..4u64 {
+        let px = if (k & 1u64) == 0u64 { bx - 0.45 } else { bx + 0.45 }
+        let py = if (k & 2u64) == 0u64 { -2.20 } else { -0.04 }
+        add_box(mut sc, 6u16, px, py, 0.59, 0.06, 0.06, 0.27, 0.0, rail_c, 0.86, true, 1u8, mwood, 0.92)
+    }
+    add_beam(mut sc, 6u16, v3(bx - 0.45, -2.20, 0.87), v3(bx - 0.45, -0.04, 0.87), 0.026, rail_c, 0.9, 1u8, mwood)
+    add_beam(mut sc, 6u16, v3(bx + 0.45, -2.20, 0.87), v3(bx + 0.45, -0.04, 0.87), 0.026, rail_c, 0.9, 1u8, mwood)
+
+    // Buildings: 26 varied structures on four blocks (riverfront, north row, back row, hill, south bank).
+    let bs: [Bld; 26] = [
+        // Riverfront, west of the bridge road.
+        Bld { x: -5.08, y: 0.75, z0: 0.42, w: 0.92, d: 0.58, h: 0.84, yaw: 0.06, kind: 6, wall: 0, roof: 1, seed: 201 },
+        Bld { x: -4.02, y: 0.62, z0: 0.42, w: 0.96, d: 0.86, h: 0.92, yaw: -0.06, kind: 1, wall: 4, roof: 0, seed: 202 },
+        // Riverfront, east of the bridge road.
+        Bld { x: -1.30, y: 0.52, z0: 0.42, w: 1.15, d: 0.96, h: 1.10, yaw: 0.05, kind: 8, wall: 2, roof: 5, seed: 203 },
+        Bld { x: 0.05, y: 0.50, z0: 0.42, w: 0.95, d: 0.92, h: 0.86, yaw: 0.12, kind: 1, wall: 3, roof: 2, seed: 204 },
+        Bld { x: 1.35, y: 0.58, z0: 0.42, w: 1.05, d: 0.90, h: 1.32, yaw: -0.04, kind: 7, wall: 6, roof: 1, seed: 205 },
+        Bld { x: 2.65, y: 0.62, z0: 0.42, w: 1.20, d: 0.88, h: 0.98, yaw: 0.06, kind: 4, wall: 5, roof: 4, seed: 206 },
+        // North side of the main street.
+        Bld { x: 1.10, y: 2.74, z0: 0.42, w: 1.02, d: 1.02, h: 2.92, yaw: 0.0, kind: 9, wall: 6, roof: 2, seed: 207 },
+        Bld { x: -1.40, y: 2.72, z0: 0.42, w: 1.10, d: 0.96, h: 1.24, yaw: 0.04, kind: 1, wall: 1, roof: 5, seed: 208 },
+        Bld { x: -0.25, y: 2.68, z0: 0.42, w: 0.88, d: 0.90, h: 1.62, yaw: -0.05, kind: 0, wall: 0, roof: 3, seed: 209 },
+        Bld { x: 2.50, y: 2.72, z0: 0.42, w: 1.55, d: 1.00, h: 1.72, yaw: 0.03, kind: 6, wall: 4, roof: 0, seed: 210 },
+        // Back row (peeks over the north row).
+        Bld { x: -1.25, y: 3.88, z0: 0.42, w: 1.25, d: 0.80, h: 1.86, yaw: -0.03, kind: 5, wall: 6, roof: 1, seed: 211 },
+        Bld { x: 0.25, y: 3.92, z0: 0.42, w: 1.05, d: 0.80, h: 2.10, yaw: 0.04, kind: 7, wall: 5, roof: 4, seed: 212 },
+        Bld { x: 2.10, y: 3.86, z0: 0.42, w: 1.30, d: 0.82, h: 1.58, yaw: 0.02, kind: 2, wall: 2, roof: 6, seed: 213 },
+        Bld { x: 3.20, y: 3.95, z0: 0.42, w: 0.70, d: 0.68, h: 1.30, yaw: -0.08, kind: 1, wall: 3, roof: 2, seed: 214 },
+        // North-east block, across the east street.
+        Bld { x: 5.25, y: 2.72, z0: 0.42, w: 1.20, d: 0.96, h: 1.42, yaw: -0.04, kind: 1, wall: 0, roof: 6, seed: 215 },
+        Bld { x: 5.20, y: 3.85, z0: 0.42, w: 1.25, d: 0.80, h: 1.72, yaw: 0.05, kind: 5, wall: 5, roof: 4, seed: 216 },
+        Bld { x: 5.05, y: 0.55, z0: 0.42, w: 1.05, d: 0.92, h: 1.08, yaw: 0.06, kind: 1, wall: 2, roof: 0, seed: 217 },
+        // Hill village, back left.
+        Bld { x: -5.45, y: 3.66, z0: 0.66, w: 0.60, d: 0.46, h: 0.64, yaw: 0.18, kind: 1, wall: 3, roof: 1, seed: 218 },
+        Bld { x: -4.60, y: 3.94, z0: 0.78, w: 0.66, d: 0.48, h: 0.72, yaw: -0.14, kind: 4, wall: 0, roof: 6, seed: 219 },
+        Bld { x: -4.25, y: 3.28, z0: 0.54, w: 0.68, d: 0.56, h: 0.68, yaw: 0.20, kind: 1, wall: 4, roof: 0, seed: 220 },
+        Bld { x: -5.30, y: 3.02, z0: 0.54, w: 0.62, d: 0.50, h: 0.58, yaw: -0.18, kind: 2, wall: 1, roof: 4, seed: 221 },
+        // South bank (foreground).
+        Bld { x: -5.15, y: -2.45, z0: 0.42, w: 1.00, d: 0.72, h: 0.80, yaw: -0.08, kind: 1, wall: 4, roof: 0, seed: 222 },
+        Bld { x: -4.05, y: -3.05, z0: 0.42, w: 0.80, d: 0.60, h: 0.62, yaw: 0.15, kind: 4, wall: 1, roof: 4, seed: 223 },
+        Bld { x: 2.15, y: -2.85, z0: 0.42, w: 0.92, d: 0.68, h: 0.72, yaw: 0.10, kind: 1, wall: 3, roof: 2, seed: 224 },
+        Bld { x: 5.35, y: -2.60, z0: 0.42, w: 1.05, d: 0.72, h: 0.84, yaw: -0.10, kind: 4, wall: 0, roof: 1, seed: 225 },
+        Bld { x: 3.15, y: -3.02, z0: 0.42, w: 0.68, d: 0.52, h: 0.56, yaw: 0.16, kind: 1, wall: 2, roof: 5, seed: 226 },
+    ]
+    for i in 0..26u64 {
+        add_building(mut sc, t, l, bs[i])
+    }
+
+    // Origami trees along the banks, plazas and hill.
+    let trees: [f32; 60] = [
+        -6.05, 0.85, 0.42, 0.86, 5.0, 0.7,
+        -3.42, 0.12, 0.42, 0.72, 4.0, 3.1,
+        3.46, 0.20, 0.42, 0.58, 6.0, 0.3,
+        6.02, 0.42, 0.42, 0.78, 7.0, 4.4,
+        6.10, 3.15, 0.42, 0.72, 5.0, 1.4,
+        -6.05, 3.75, 0.54, 0.80, 4.0, 5.6,
+        -3.35, -3.35, 0.42, 0.72, 6.0, 1.1,
+        0.95, -3.25, 0.42, 0.76, 7.0, 2.2,
+        4.15, -3.25, 0.42, 0.72, 4.0, 6.5,
+        -5.95, -1.55, 0.42, 0.70, 5.0, 1.7,
+    ]
+    for k in 0..10u64 {
+        let x = trees[k * 6u64]
+        let y = trees[k * 6u64 + 1u64]
+        let z = trees[k * 6u64 + 2u64]
+        let s = trees[k * 6u64 + 3u64]
+        let ci = trees[k * 6u64 + 4u64].to_u64()
+        let seed = trees[k * 6u64 + 5u64].to_u64()
+        let col = if ci == 4u64 { rgb(128, 152, 112) }
+            else if ci == 5u64 { rgb(72, 112, 96) }
+            else if ci == 6u64 { rgb(144, 152, 98) }
+            else { rgb(92, 132, 128) }
+        add_tree(mut sc, 6u16, x, y, z, s, col, seed)
+    }
+
+    // Folded-paper bushes along the river bank, plaza and hill.
+    let bushes: [f32; 48] = [
+        -5.90, 0.35, 0.42, 0.17, 4.0, 0.3,
+        -3.25, 0.78, 0.42, 0.16, 6.0, 1.2,
+        3.05, -0.25, 0.42, 0.15, 5.0, 2.0,
+        4.70, -0.15, 0.42, 0.16, 7.0, 0.8,
+        5.85, 1.02, 0.42, 0.15, 4.0, 1.5,
+        0.62, -0.18, 0.42, 0.14, 6.0, 2.4,
+        -4.80, 3.00, 0.54, 0.16, 5.0, 0.6,
+        -5.90, 3.20, 0.54, 0.15, 7.0, 1.9,
+    ]
+    for k in 0..8u64 {
+        let x = bushes[k * 6u64]
+        let y = bushes[k * 6u64 + 1u64]
+        let z = bushes[k * 6u64 + 2u64]
+        let r = bushes[k * 6u64 + 3u64]
+        let ci = bushes[k * 6u64 + 4u64].to_u64()
+        let seed = bushes[k * 6u64 + 5u64].to_u64()
+        let col = if ci == 4u64 { rgb(136, 158, 120) }
+            else if ci == 5u64 { rgb(84, 124, 106) }
+            else if ci == 6u64 { rgb(152, 158, 104) }
+            else { rgb(100, 138, 132) }
+        add_bush(mut sc, 6u16, x, y, z, r, col, seed)
+    }
+
+    // Street lamps + bunting.
+    add_lamp_post(mut sc, t, l, LAMP_A_X, LAMP_A_Y, 0.42)
+    add_lamp_post(mut sc, t, l, LAMP_B_X, LAMP_B_Y, 0.42)
+    add_bunting(mut sc, t, l)
+}

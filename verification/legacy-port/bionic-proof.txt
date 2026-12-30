@@ -1,0 +1,56 @@
+=== target/celadon ===
+target/celadon: ELF shared object, 64-bit LSB arm64, dynamic (/system/bin/linker64), for Android 24, built by NDK r30 (16248370), stripped
+      [Requesting program interpreter: /system/bin/linker64]
+-- NEEDED --
+  0x0000000000000001 (NEEDED)          Shared library: [libm.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libwayland-client.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libxkbcommon.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libxcb.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libxcb-randr.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libwgpu_native.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libharfbuzz.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libfontconfig.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libfreetype.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libGLU.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libfribidi.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libexif.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libcairo.so.2]
+  0x0000000000000001 (NEEDED)          Shared library: [libswscale.so.10]
+  0x0000000000000001 (NEEDED)          Shared library: [libavformat.so.63]
+  0x0000000000000001 (NEEDED)          Shared library: [libavcodec.so.63]
+  0x0000000000000001 (NEEDED)          Shared library: [libavutil.so.61]
+  0x0000000000000001 (NEEDED)          Shared library: [libz.so.1]
+  0x0000000000000001 (NEEDED)          Shared library: [libpng16.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libdl.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libc.so]
+RESULT: bionic only (no libc.so.6 / ld-linux)
+=== target/copper_relay ===
+target/copper_relay: ELF shared object, 64-bit LSB arm64, dynamic (/system/bin/linker64), for Android 24, built by NDK r30 (16248370), stripped
+      [Requesting program interpreter: /system/bin/linker64]
+-- NEEDED --
+  0x0000000000000001 (NEEDED)          Shared library: [libm.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libwayland-client.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libxkbcommon.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libxcb.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libxcb-randr.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libwgpu_native.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libharfbuzz.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libfontconfig.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libfreetype.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libGLU.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libfribidi.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libexif.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libcairo.so.2]
+  0x0000000000000001 (NEEDED)          Shared library: [libswscale.so.10]
+  0x0000000000000001 (NEEDED)          Shared library: [libavformat.so.63]
+  0x0000000000000001 (NEEDED)          Shared library: [libavcodec.so.63]
+  0x0000000000000001 (NEEDED)          Shared library: [libavutil.so.61]
+  0x0000000000000001 (NEEDED)          Shared library: [libz.so.1]
+  0x0000000000000001 (NEEDED)          Shared library: [libpng16.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libdl.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libc.so]
+RESULT: bionic only (no libc.so.6 / ld-linux)
+=== wgpu proxy ===
+/data/user/0/ai.antigem/files/home/projects/bloodshot/android/vkwrap/libvkwrap.so: ELF shared object, 64-bit LSB arm64, for Android 24, built by NDK r30 (16248370), not stripped
+  0x0000000000000001 (NEEDED)       Shared library: [libdl.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libc.so]

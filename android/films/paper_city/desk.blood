@@ -1,0 +1,584 @@
+/// Kagaz ka Shehar — light rig, study-desk surroundings, craft props and the hanging paper mobile.
+namespace bloodshot.paper_city
+
+// ── light rig ────────────────────────────────────────────────────────────────────────────────
+pub fn light_at(t: f32) -> Light {
+    let gold = psmooth(t, 32.0, 46.0) * (1.0 - psmooth(t, 49.0, 57.0))
+    let sun_amt = pclamp01((1.0 - psmooth(t, 48.5, 57.5)) + psmooth(t, 97.0, 109.0))
+    let night = psmooth(t, 53.0, 63.0) * (1.0 - psmooth(t, 97.0, 108.5))
+    let lamp = psmooth(t, 50.5, 52.8) * (1.0 - psmooth(t, 99.0, 103.5))
+
+    let day_k = cmix(clin(1.02, 0.90, 0.72, 1.0), clin(1.08, 0.90, 0.64, 1.0), psmooth(t, 10.0, 30.0))
+    let day_k2 = cmix(day_k, clin(1.12, 0.62, 0.30, 1.0), gold)
+    let day_k3 = cmix(day_k2, clin(1.02, 0.76, 0.62, 1.0), psmooth(t, 93.0, 108.0))
+    let lamp_k = clin(1.10, 0.76, 0.44, 1.0)
+
+    let d_morn = vnorm(v3(0.55, -0.45, 0.70))
+    let d_aft = vnorm(v3(0.72, -0.16, 0.62))
+    let d_gold = vnorm(v3(0.82, 0.26, 0.30))
+    let d_dawn = vnorm(v3(-0.60, 0.30, 0.45))
+    let d_day = vnorm(vlerp(vlerp(d_morn, d_aft, psmooth(t, 10.0, 30.0)), d_gold, gold))
+    let d_day2 = vnorm(vlerp(d_day, d_dawn, psmooth(t, 93.0, 108.0)))
+    let d_lamp = vnorm(v3(-0.52, -0.55, 0.62))
+
+    let kv = vadd(vmul(d_day2, sun_amt * 0.95), vmul(d_lamp, lamp * 1.55))
+    let key_dir = vnorm(kv)
+    let key = cadd(cmul(day_k3, sun_amt * 0.95), cmul(lamp_k, lamp * 1.35))
+
+    let sky_day = clin(0.50, 0.62, 0.84, 1.0)
+    let sky_night = clin(0.25, 0.34, 0.58, 1.0)
+    let fv = vadd(vmul(vnorm(v3(-0.40, -0.55, 0.50)), 0.42), vmul(vnorm(v3(0.40, 0.55, 0.62)), 0.34 * night))
+    let fill_dir = vnorm(vadd(vnorm(v3(-0.40, -0.55, 0.50)), vmul(vnorm(v3(0.40, 0.55, 0.62)), night)))
+    let fill = cadd(cmul(cmix(sky_day, sky_night, night), (0.42 + 0.10 * gold) * (0.45 + 0.55 * sun_amt)), cmul(sky_night, 0.42 * night))
+    let _ = fv
+
+    let sky = cadd(cmul(clin(0.33, 0.37, 0.47, 1.0), 0.42 + 0.58 * sun_amt), cmul(clin(0.040, 0.052, 0.105, 1.0), night))
+    let ground = cadd(cmul(clin(0.175, 0.14, 0.11, 1.0), 0.42 + 0.58 * sun_amt), cmul(clin(0.030, 0.026, 0.036, 1.0), night))
+
+    let shadow = cmix(clin(0.13, 0.13, 0.19, 0.42), clin(0.045, 0.04, 0.06, 0.48), night)
+
+    Light {
+        key_dir
+        key
+        fill_dir
+        fill
+        sky
+        ground
+        lamp
+        night
+        day: sun_amt
+        shadow
+        time: t
+    }
+}
+
+/// Screen-space room wall gradient drawn before everything else.
+pub fn draw_backdrop(mut st: bloodshot.Stage, t: f32, l: Light) {
+    let gold = psmooth(t, 32.0, 46.0) * (1.0 - psmooth(t, 49.0, 57.0))
+    // Morning: slate-blue wall melting into a warm window haze.
+    let wt = rgb(40, 58, 82)
+    let wb = rgb(204, 162, 122)
+    // Golden hour: plum above, burnt orange below.
+    let wt_g = rgb(56, 38, 58)
+    let wb_g = rgb(220, 130, 80)
+    // Night: deep indigo.
+    let wt_n = rgb(5, 9, 19)
+    let wb_n = rgb(18, 26, 48)
+    // Dawn: cool blue above, peach below.
+    let wt_d = rgb(72, 98, 142)
+    let wb_d = rgb(242, 194, 158)
+    let dawn = psmooth(t, 93.0, 108.0)
+    let wt2 = cmix(cmix(wt, wt_g, gold * 0.8), wt_n, l.night)
+    let wb2 = cmix(cmix(wb, wb_g, gold * 0.85), wb_n, l.night)
+    let wt3 = cmix(wt2, wt_d, dawn * 0.85)
+    let wb3 = cmix(wb2, wb_d, dawn * 0.85)
+    st.fill_quad_gradient(
+        [ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(960.0, 0.0), ui.canvas.Pt.new(960.0, 540.0), ui.canvas.Pt.new(0.0, 540.0)],
+        [wt3, wt3, wb3, wb3],
+        1.0,
+    )
+}
+
+// ── desk plane & grain ───────────────────────────────────────────────────────────────────────
+pub fn add_desk(mut sc: Scene, t: f32, l: Light) {
+    let wood = rgb(132, 84, 50)
+    let up = v3(0.0, 0.0, 1.0)
+    let p0 = v3(-24.0, -18.0, 0.0)
+    let p1 = v3(24.0, -18.0, 0.0)
+    let p2 = v3(24.0, 26.0, 0.0)
+    let p3 = v3(-24.0, 26.0, 0.0)
+    let mwood = mat_seed(mat_wood(), 7u64)
+    sc.face(1u16, wood, up, p0, p1, p2, p3, 1.0, 0u8, mwood)
+
+    // Long wood-grain ribbons, shaded as thin faces so they follow the light.
+    let dark = rgb(80, 48, 28)
+    let light = rgb(182, 124, 76)
+    for i in 0..30u64 {
+        let gy = -8.0 + phash(i, 301u64) * 15.0
+        let gx = -15.0 + phash(i, 303u64) * 24.0
+        let glen = 2.2 + phash(i, 305u64) * 6.5
+        let gw = 0.03 + phash(i, 307u64) * 0.085
+        let wob = phash_range(i, 309u64, -0.10, 0.10)
+        let col = if (i & 1u64) == 0u64 { dark } else { light }
+        let a = v3(gx, gy, 0.003)
+        let b = v3(gx + glen, gy + wob, 0.003)
+        let c = v3(gx + glen, gy + wob + gw, 0.003)
+        let d = v3(gx, gy + gw, 0.003)
+        sc.face(2u16, col, up, a, b, c, d, 1.0, 0u8, mwood)
+    }
+
+    // Lamp pool of warm light on the desk (radial fan, explicit linear colours).
+    let pool_c = v3(-2.4, -0.6, 0.004)
+    let segs = 12u64
+    let rr = 7.6
+    let glow = clin(1.0, 0.72, 0.42, 0.34 * l.lamp)
+    let zero = clin(1.0, 0.72, 0.42, 0.0)
+    for i in 0..segs {
+        let a0 = i.to_f32() / segs.to_f32() * 6.2831853
+        let a1 = (i + 1u64).to_f32() / segs.to_f32() * 6.2831853
+        let r0 = v3(pool_c.x + std.f32.cos(a0) * rr * 1.25, pool_c.y + std.f32.sin(a0) * rr * 0.85, 0.004)
+        let r1 = v3(pool_c.x + std.f32.cos(a1) * rr * 1.25, pool_c.y + std.f32.sin(a1) * rr * 0.85, 0.004)
+        sc.flat(2u16, pool_c, r0, r1, r1, glow, zero, zero, zero)
+    }
+
+    // Soft daylight pool around the city (window light warming the desk).
+    let dsegs = 12u64
+    let drr = 11.5
+    let dglow = clin(1.0, 0.86, 0.64, 0.15 * l.day)
+    let dzero = clin(1.0, 0.86, 0.64, 0.0)
+    let dc = v3(0.2, -1.2, 0.0045)
+    let dd = sc.view_depth(dc) - 2.0
+    for i in 0..dsegs {
+        let a0 = i.to_f32() / dsegs.to_f32() * 6.2831853
+        let a1 = (i + 1u64).to_f32() / dsegs.to_f32() * 6.2831853
+        let r0 = v3(dc.x + std.f32.cos(a0) * drr * 1.2, dc.y + std.f32.sin(a0) * drr * 0.8, 0.0045)
+        let r1 = v3(dc.x + std.f32.cos(a1) * drr * 1.2, dc.y + std.f32.sin(a1) * drr * 0.8, 0.0045)
+        sc.flat_d(2u16, dc, r0, r1, r1, dglow, dzero, dzero, dzero, dd)
+    }
+
+    // Window light patch (gobo) sliding across the desk with the sun.
+    let sun = l.day
+    if sun > 0.01 {
+        let ox = plerp(1.4, -0.8, psmooth(t, 4.0, 46.0)) + psmooth(t, 93.0, 108.0) * 2.2
+        let warm = cmix(clin(1.0, 0.90, 0.72, 0.13), clin(1.0, 0.70, 0.48, 0.16), psmooth(t, 30.0, 46.0))
+        let lc = calpha(warm, warm.a * sun)
+        let zero = calpha(warm, 0.0)
+        let x0 = 0.4 + ox
+        let x1 = x0 + 2.6
+        let x2 = x0 + 3.5
+        let x3 = x0 + 0.9
+        let ya = -7.4
+        let yb = 1.6
+        let sk = 0.55
+        let a = v3(x0, ya, 0.005)
+        let b = v3(x3, ya + sk, 0.005)
+        let c = v3(x2, yb + sk, 0.005)
+        let d = v3(x1, yb, 0.005)
+        sc.flat(2u16, a, b, c, d, lc, lc, lc, lc)
+        // Mullion bars.
+        let bar = calpha(clin(0.08, 0.06, 0.05, 1.0), 0.22 * sun)
+        let bargap = calpha(lc, 0.0)
+        for k in 0..2u64 {
+            let u = 0.3 + k.to_f32() * 0.4
+            let p_a = vlerp(a, d, u)
+            let p_b = vlerp(b, c, u)
+            let wdir = 0.07
+            let q0 = v3(p_a.x, p_a.y, 0.006)
+            let q1 = v3(p_a.x + wdir, p_a.y + 0.02, 0.006)
+            let q2 = v3(p_b.x + wdir, p_b.y + 0.02, 0.006)
+            let q3 = v3(p_b.x, p_b.y, 0.006)
+            sc.flat(2u16, q0, q1, q2, q3, bar, bar, bar, bar)
+            let _ = bargap
+        }
+        for k in 1..3u64 {
+            let v = k.to_f32() / 3.0
+            let p_a = vlerp(a, b, v)
+            let p_b = vlerp(d, c, v)
+            let q0 = v3(p_a.x, p_a.y, 0.006)
+            let q1 = v3(p_b.x, p_b.y, 0.006)
+            let q2 = v3(p_b.x, p_b.y + 0.07, 0.006)
+            let q3 = v3(p_a.x, p_a.y + 0.07, 0.006)
+            sc.flat(2u16, q0, q1, q2, q3, bar, bar, bar, bar)
+        }
+    }
+}
+
+// ── desk props (foreground layer 8) ──────────────────────────────────────────────────────────
+
+priv fn pc_strip(
+    mut sc: Scene, bpx: f32, bpy: f32, bpyaw: f32, lx0: f32, ly0: f32, lx1: f32, ly1: f32, wd: f32, col: ui.Color,
+) {
+    let a = rotzx(lx0, ly0, bpx, bpy, bpyaw, 0.022)
+    let b = rotzx(lx1, ly1, bpx, bpy, bpyaw, 0.022)
+    let dir = vnorm(vsub(b, a))
+    let perp = v3(-dir.y, dir.x, 0.0)
+    let hw = wd * 0.5
+    let p0 = vadd(a, vmul(perp, hw))
+    let p1 = vadd(b, vmul(perp, hw))
+    let p2 = vadd(b, vmul(perp, -hw))
+    let p3 = vadd(a, vmul(perp, -hw))
+    sc.face(8u16, col, v3(0.0, 0.0, 1.0), p0, p1, p2, p3, 1.0, 0u8)
+}
+
+priv fn add_flat_sheet(
+    mut sc: Scene, cx: f32, cy: f32, z: f32, w: f32, d: f32, yaw: f32,
+    top: ui.Color, side: ui.Color, thick: f32,
+) {
+    // Soft contact shadow.
+    add_blob_shadow(mut sc, 3u16, cx, cy, w * 0.62, d * 0.66, 0.004, 0.30)
+    add_slab(mut sc, 8u16, cx, cy, z, w, d, thick, yaw, top, side)
+}
+
+pub fn add_desk_props(mut sc: Scene, t: f32, l: Light, cam: Cam) {
+    // Blueprint sheet with ruled grid and a small elevation sketch.
+    let bpx = 2.6
+    let bpy = -5.15
+    let bpyaw = -0.10
+    let bz = 0.0
+    add_flat_sheet(mut sc, bpx, bpy, bz, 3.7, 2.4, bpyaw, rgb(240, 232, 212), rgb(196, 186, 164), 0.018)
+    let ink = rgb(86, 102, 124)
+    let ink_light = rgb(150, 160, 172)
+    // Border lines.
+    pc_strip(mut sc, bpx, bpy, bpyaw, -1.62, -1.02, 1.62, -1.02, 0.028, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, -1.62, 1.02, 1.62, 1.02, 0.028, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, -1.62, -1.02, -1.62, 1.02, 0.028, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, 1.62, -1.02, 1.62, 1.02, 0.028, ink)
+    // Faint ruling lines.
+    for r in 0..4u64 {
+        let yy = -0.62 + r.to_f32() * 0.42
+        pc_strip(mut sc, bpx, bpy, bpyaw, -1.45, yy, 1.45, yy, 0.012, ink_light)
+    }
+    // Elevation sketch: three blocks + clock tower outline + ground line.
+    pc_strip(mut sc, bpx, bpy, bpyaw, -1.30, 0.55, 1.25, 0.55, 0.030, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, -1.05, 0.55, -1.05, 0.12, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, -1.05, 0.12, -0.50, 0.12, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, -0.50, 0.12, -0.50, 0.55, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, -0.30, 0.55, -0.30, -0.10, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, -0.30, -0.10, 0.30, -0.10, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, 0.30, -0.10, 0.30, 0.55, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, 0.20, 0.55, 0.20, -0.52, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, 0.45, 0.55, 0.45, -0.52, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, 0.20, -0.52, 0.45, -0.52, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, 0.32, -0.58, 0.32, -0.86, 0.018, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, 0.55, 0.55, 1.05, 0.55, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, 0.55, 0.55, 0.55, 0.22, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, 0.55, 0.22, 1.05, 0.22, 0.022, ink)
+    pc_strip(mut sc, bpx, bpy, bpyaw, 1.05, 0.22, 1.05, 0.55, 0.022, ink)
+    // Compass circle.
+    let cxk = -1.18
+    let cyk = -0.55
+    let crad = 0.15
+    for k in 0..8u64 {
+        let a0 = k.to_f32() / 8.0 * 6.2831853
+        let a1 = (k + 1u64).to_f32() / 8.0 * 6.2831853
+        pc_strip(mut sc, bpx, bpy, bpyaw, cxk + std.f32.cos(a0) * crad, cyk + std.f32.sin(a0) * crad, cxk + std.f32.cos(a1) * crad, cyk + std.f32.sin(a1) * crad, 0.014, ink)
+    }
+
+    // Stack of coloured paper sheets (left).
+    add_blob_shadow(mut sc, 3u16, -7.4, -5.0, 1.25, 1.0, 0.004, 0.34)
+    add_slab(mut sc, 8u16, -7.4, -5.0, 0.0, 2.0, 1.5, 0.055, 0.17, rgb(214, 140, 98), rgb(170, 108, 74))
+    add_slab(mut sc, 8u16, -7.34, -4.93, 0.055, 1.95, 1.45, 0.055, 0.10, rgb(74, 118, 128), rgb(56, 92, 102))
+    add_slab(mut sc, 8u16, -7.44, -4.97, 0.11, 1.92, 1.42, 0.05, 0.23, rgb(244, 236, 218), rgb(196, 188, 170))
+
+    // Ruler (right).
+    let rx = 7.1
+    let ry = -3.5
+    let ryaw = -0.24
+    add_blob_shadow(mut sc, 3u16, rx, ry, 1.7, 0.42, 0.004, 0.32)
+    add_slab(mut sc, 8u16, rx, ry, 0.0, 3.4, 0.44, 0.06, ryaw, rgb(168, 174, 178), rgb(112, 118, 124), mat_metal(), mat_metal())
+    // Ticks.
+    for k in 0..11u64 {
+        let lx = -1.55 + k.to_f32() * 0.30
+        let long = (k % 4u64) == 0u64
+        let tl = if long { 0.18 } else { 0.10 }
+        let a = rotzx(lx, -0.20, rx, ry, ryaw, 0.064)
+        let b = rotzx(lx + 0.022, -0.20, rx, ry, ryaw, 0.064)
+        let c = rotzx(lx + 0.022, -0.20 + tl, rx, ry, ryaw, 0.064)
+        let d = rotzx(lx, -0.20 + tl, rx, ry, ryaw, 0.064)
+        sc.face(8u16, rgb(64, 68, 74), v3(0.0, 0.0, 1.0), a, b, c, d, 1.0, 0u8, mat_metal())
+    }
+
+    // Washi tape roll (lies flat, axis up).
+    let tx = -7.0
+    let ty = 1.0
+    add_blob_shadow(mut sc, 3u16, tx + 0.12, ty + 0.08, 0.68, 0.66, 0.004, 0.36)
+    let tape_a = rgb(70, 132, 138)
+    let tape_b = rgb(240, 232, 214)
+    let segs = 10u64
+    let ro = 0.58
+    let ri = 0.33
+    let hh = 0.24
+    for i in 0..segs {
+        let a0 = i.to_f32() / segs.to_f32() * 6.2831853
+        let a1 = (i + 1u64).to_f32() / segs.to_f32() * 6.2831853
+        let am = (a0 + a1) * 0.5
+        let col = if (i & 1u64) == 0u64 { tape_a } else { tape_b }
+        let b0 = v3(tx + std.f32.cos(a0) * ro, ty + std.f32.sin(a0) * ro, 0.0)
+        let b1 = v3(tx + std.f32.cos(a1) * ro, ty + std.f32.sin(a1) * ro, 0.0)
+        let t0 = v3(b0.x, b0.y, hh)
+        let t1 = v3(b1.x, b1.y, hh)
+        let n = v3(std.f32.cos(am), std.f32.sin(am), 0.0)
+        sc.face(8u16, col, n, b0, b1, t1, t0, 0.78, 1u8, mat_paper())
+        // Inner wall (facing inward).
+        let in0 = v3(tx + std.f32.cos(a0) * ri, ty + std.f32.sin(a0) * ri, 0.0)
+        let in1 = v3(tx + std.f32.cos(a1) * ri, ty + std.f32.sin(a1) * ri, 0.0)
+        let it0 = v3(in0.x, in0.y, hh)
+        let it1 = v3(in1.x, in1.y, hh)
+        let ni = v3(-std.f32.cos(am), -std.f32.sin(am), 0.0)
+        sc.face(8u16, rgb(182, 172, 156), ni, in0, in1, it1, it0, 0.8, 0u8, mat_paper())
+        // Top annulus segment.
+        sc.face(8u16, col, v3(0.0, 0.0, 1.0), t0, t1, it1, it0, 1.0, 0u8, mat_paper())
+    }
+
+    // Glue stick (upright).
+    let gx = 7.5
+    let gy = 1.0
+    add_blob_shadow(mut sc, 3u16, gx + 0.1, gy + 0.08, 0.34, 0.34, 0.004, 0.36)
+    let mpaper = mat_seed(mat_paper(), 31u64)
+    add_cylinder(mut sc, 8u16, gx, gy, 0.0, 0.26, 0.58, 6u64, 0.0, rgb(236, 226, 204), rgb(236, 226, 204), 0.76, true, 0u8, mpaper, mpaper)
+    add_cylinder(mut sc, 8u16, gx, gy, 0.58, 0.27, 0.34, 6u64, 0.0, rgb(196, 104, 92), rgb(214, 126, 110), 0.86, true, 0u8, mpaper, mpaper)
+    // Glue label band (slightly larger, mustard).
+    add_cylinder(mut sc, 8u16, gx, gy, 0.20, 0.268, 0.18, 6u64, 0.0, rgb(216, 164, 86), rgb(216, 164, 86), 0.9, false, 0u8, mpaper, mpaper)
+
+    // Thread spool (for the hanging mobile strings).
+    let sx = -5.6
+    let sy = -5.7
+    let mwood = mat_seed(mat_wood(), 7u64)
+    add_blob_shadow(mut sc, 3u16, sx + 0.08, sy + 0.06, 0.34, 0.34, 0.004, 0.36)
+    add_cylinder(mut sc, 8u16, sx, sy, 0.0, 0.27, 0.05, 6u64, 0.0, rgb(132, 96, 62), rgb(160, 120, 80), 0.8, true, 0u8, mwood, mwood)
+    add_cylinder(mut sc, 8u16, sx, sy, 0.05, 0.19, 0.34, 6u64, 0.0, rgb(238, 228, 208), rgb(238, 228, 208), 0.86, false, 0u8, mpaper, mpaper)
+    add_cylinder(mut sc, 8u16, sx, sy, 0.39, 0.27, 0.05, 6u64, 0.0, rgb(132, 96, 62), rgb(160, 120, 80), 0.8, true, 0u8, mwood, mwood)
+
+    // Paper scraps.
+    let scraps: [f32; 12] = [4.7, -6.0, 0.55, 0.10, 5.95, -5.4, 0.42, -0.35, -2.6, -6.0, 0.48, 0.6]
+    let scol: [ui.Color; 3] = [rgb(214, 140, 98), rgb(146, 166, 132), rgb(238, 228, 208)]
+    for i in 0..3u64 {
+        let cxs = scraps[i * 4u64]
+        let cys = scraps[i * 4u64 + 1u64]
+        let ss = scraps[i * 4u64 + 2u64]
+        let syaw = scraps[i * 4u64 + 3u64]
+        // Two-triangle slightly curled scrap.
+        let a = rotzx(-ss, -ss * 0.55, cxs, cys, syaw, 0.012)
+        let b = rotzx(ss, -ss * 0.40, cxs, cys, syaw, 0.012)
+        let c = rotzx(ss * 0.72, ss * 0.55, cxs, cys, syaw, 0.012)
+        let d = rotzx(-ss * 0.80, ss * 0.45, cxs, cys, syaw, 0.012)
+        let curl = v3((a.x + b.x + c.x + d.x) * 0.25 + 0.03, (a.y + b.y + c.y + d.y) * 0.25 - 0.03, 0.11)
+        sc.paper_tri(8u16, scol[i % 3u64], a, b, curl, 0.0)
+        sc.paper_tri(8u16, scol[i % 3u64], b, c, curl, 0.0)
+        sc.paper_tri(8u16, scol[i % 3u64], c, d, curl, 0.0)
+        sc.paper_tri(8u16, scol[i % 3u64], d, a, curl, 0.0)
+    }
+
+    // ── Architect desk lamp (top-left foreground) ───────────────────────────────────────────
+    let lx = -8.7
+    let ly = -6.2
+    add_blob_shadow(mut sc, 3u16, lx + 0.35, ly + 0.25, 1.05, 0.95, 0.004, 0.42)
+    add_cylinder(mut sc, 8u16, lx, ly, 0.0, 0.95, 0.16, 8u64, 0.0, rgb(58, 66, 66), rgb(84, 92, 92), 0.75, true, 0u8, mat_metal(), mat_metal())
+    let j0 = v3(lx, ly, 0.16)
+    let j1 = v3(lx + 0.55, ly + 0.85, 4.35)
+    let j2 = v3(lx + 3.55, ly + 1.45, 5.65)
+    add_beam(mut sc, 8u16, j0, j1, 0.085, rgb(72, 72, 68), 0.85, 0u8, mat_metal())
+    add_beam(mut sc, 8u16, j1, j2, 0.075, rgb(84, 82, 74), 0.9, 0u8, mat_metal())
+    // Joint knobs.
+    sc.flat(8u16, vadd(j1, v3(-0.16, -0.16, -0.16)), vadd(j1, v3(0.16, -0.16, -0.16)), vadd(j1, v3(0.16, 0.16, 0.16)), vadd(j1, v3(-0.16, 0.16, 0.16)), rgb(38, 40, 42), rgb(38, 40, 42), rgb(38, 40, 42), rgb(38, 40, 42))
+    let hx = j2.x + 0.15
+    let hy = j2.y
+    let outer = rgb(40, 86, 86)
+    let inner = cmix(rgb(238, 214, 178), rgb(255, 216, 150), l.lamp)
+    add_frustum(mut sc, 8u16, hx, hy, 5.02, 1.02, 5.62, 0.36, 10u64, 0.0, outer, inner, true, 0u8, mat_metal())
+    // Rolled rim at the shade mouth + brass collar and cap on top.
+    add_cylinder(mut sc, 8u16, hx, hy, 4.985, 1.045, 0.06, 10u64, 0.0, rgb(190, 158, 96), rgb(214, 184, 118), 0.95, false, 0u8, mat_brass(), mat_brass())
+    add_cylinder(mut sc, 8u16, hx, hy, 5.60, 0.40, 0.10, 8u64, 0.0, rgb(48, 56, 56), rgb(70, 80, 80), 0.95, true, 0u8, mat_metal(), mat_metal())
+    add_cylinder(mut sc, 8u16, hx, hy, 5.70, 0.12, 0.16, 6u64, 0.0, rgb(190, 158, 96), rgb(214, 184, 118), 0.95, true, 0u8, mat_brass(), mat_brass())
+    // Bulb.
+    let bulb_col = cmix(rgb(150, 138, 118), rgb(255, 238, 196), l.lamp)
+    let bc = v3(hx, hy, 5.32)
+    let br = 0.16
+    for k in 0..6u64 {
+        let a0 = k.to_f32() / 6.0 * 6.2831853
+        let a1 = (k + 1u64).to_f32() / 6.0 * 6.2831853
+        let p1 = v3(bc.x + std.f32.cos(a0) * br, bc.y + std.f32.sin(a0) * br, bc.z - 0.02)
+        let p2 = v3(bc.x + std.f32.cos(a1) * br, bc.y + std.f32.sin(a1) * br, bc.z - 0.02)
+        sc.paper_tri(8u16, bulb_col, bc, p1, p2, -0.02)
+    }
+    // Warm glow halo around the shade mouth when lit.
+    if l.lamp > 0.02 {
+        let gcol = clin(1.0, 0.76, 0.46, 0.22 * l.lamp)
+        let g0 = clin(1.0, 0.76, 0.46, 0.0)
+        let gpts = 8u64
+        let gc = v3(hx, hy, 5.06)
+        for k in 0..gpts {
+            let a0 = k.to_f32() / gpts.to_f32() * 6.2831853
+            let a1 = (k + 1u64).to_f32() / gpts.to_f32() * 6.2831853
+            let p0 = v3(gc.x + std.f32.cos(a0) * 1.5, gc.y + std.f32.sin(a0) * 1.5, 5.03)
+            let p1 = v3(gc.x + std.f32.cos(a1) * 1.5, gc.y + std.f32.sin(a1) * 1.5, 5.03)
+            sc.flat(9u16, gc, p0, p1, p1, gcol, g0, g0, g0)
+        }
+        // Soft 3D volumetric cone from the shade mouth down to the desk pool.
+        // Fade it out when the camera is close to the lamp so the cone never veils the frame.
+        let apex = v3(hx, hy, 5.04)
+        let cx0 = hx + 0.95
+        let cy0 = hy + 1.15
+        let crx = 2.6
+        let cry = 2.2
+        let cdx = cam.px - cx0
+        let cdy = cam.py - cy0
+        let cfade = psmooth(cdx * cdx + cdy * cdy, 25.0, 64.0)
+        if cfade > 0.01 {
+            let c_apex = clin(1.0, 0.80, 0.50, 0.085 * l.lamp * cfade)
+            let c_ring = clin(1.0, 0.78, 0.48, 0.0)
+            let csegs = 10u64
+            for k in 0..csegs {
+                let a0 = k.to_f32() / csegs.to_f32() * 6.2831853
+                let a1 = (k + 1u64).to_f32() / csegs.to_f32() * 6.2831853
+                let r0 = v3(cx0 + std.f32.cos(a0) * crx, cy0 + std.f32.sin(a0) * cry, 0.02)
+                let r1 = v3(cx0 + std.f32.cos(a1) * crx, cy0 + std.f32.sin(a1) * cry, 0.02)
+                sc.flat(9u16, apex, r0, r1, r1, c_apex, c_ring, c_ring, c_ring)
+            }
+        }
+    }
+}
+
+// ── hanging paper mobile: moon, clouds, stars ────────────────────────────────────────────────
+pub fn draw_mobile(mut sc: Scene, t: f32, l: Light) {
+    let layer = 7u16
+    // Moon.
+    let mx = 2.55
+    let my = 1.05
+    let mz = 4.78
+    let mr = 0.78
+    let sway_m = std.f32.sin(t * 0.27 + 0.4) * 0.05
+    let mcx = mx + std.f32.sin(sway_m) * 1.95
+    let mcz = mz - (1.0 - std.f32.cos(sway_m)) * 1.95
+    let moon_base = rgb(246, 238, 220)
+    let moon_lit = rgb(255, 246, 218)
+    let me = 0.45 * l.night
+    let seg_m = 12u64
+    for k in 0..seg_m {
+        let a0 = k.to_f32() / seg_m.to_f32() * 6.2831853 + 0.26
+        let a1 = (k + 1u64).to_f32() / seg_m.to_f32() * 6.2831853 + 0.26
+        let p0 = v3(mcx + std.f32.cos(a0) * mr, my, mcz + std.f32.sin(a0) * mr)
+        let p1 = v3(mcx + std.f32.cos(a1) * mr, my, mcz + std.f32.sin(a1) * mr)
+        let c = v3(mcx, my, mcz)
+        let shade_f = 0.86 + 0.20 * phash(k, 401u64)
+        sc.face_emissive(layer, cscale(moon_base, shade_f), moon_lit, me, v3(0.0, -1.0, 0.0), c, p0, p1, p1, sc.view_depth(vadd(vmul(vadd(c, p0), 0.5), v3(0.0, 0.0, 0.0))) - 0.02)
+    }
+    // Moon glow halo.
+    if l.night > 0.02 {
+        let gcol = clin(1.0, 0.94, 0.80, 0.16 * l.night)
+        let g0 = clin(1.0, 0.94, 0.80, 0.0)
+        let gc = v3(mcx, my + 0.2, mcz)
+        for k in 0..14u64 {
+            let a0 = k.to_f32() / 14.0 * 6.2831853
+            let a1 = (k + 1u64).to_f32() / 14.0 * 6.2831853
+            let p0 = v3(gc.x + std.f32.cos(a0) * 1.5, my + 0.25, gc.z + std.f32.sin(a0) * 1.5)
+            let p1 = v3(gc.x + std.f32.cos(a1) * 1.5, my + 0.25, gc.z + std.f32.sin(a1) * 1.5)
+            sc.flat(layer, gc, p0, p1, p1, gcol, g0, g0, g0)
+        }
+    }
+
+    // Cut-paper clouds: a flat-bottomed folded silhouette (fan of 9 facets, two tones).
+    let cloud_spec: [f32; 12] = [
+        -3.3, 1.55, 4.95, 1.05,
+        -0.7, 2.05, 5.55, 0.80,
+        4.9, 1.15, 4.35, 0.90,
+    ]
+    let clx: [f32; 9] = [-0.95, -0.86, -0.52, -0.28, 0.06, 0.34, 0.62, 0.88, 0.95]
+    let clz: [f32; 9] = [0.00, 0.26, 0.46, 0.72, 0.80, 0.58, 0.48, 0.24, 0.00]
+    for ci in 0..3u64 {
+        let cx0 = cloud_spec[ci * 4u64]
+        let cy0 = cloud_spec[ci * 4u64 + 1u64]
+        let cz0 = cloud_spec[ci * 4u64 + 2u64]
+        let cs = cloud_spec[ci * 4u64 + 3u64]
+        let ph = ci.to_f32() * 1.7 + 0.3
+        let sway = std.f32.sin(t * 0.31 + ph) * 0.075
+        let pvx = cx0
+        let pvz = cz0 + 1.9
+        let csw = std.f32.cos(sway)
+        let ssw = std.f32.sin(sway)
+        let caz = -1.62 * cs
+        let ctr = v3(pvx - ssw * caz, cy0, pvz + csw * caz)
+        for k in 0..9u64 {
+            let j = (k + 1u64) % 9u64
+            let ax = clx[k] * cs
+            let az = (clz[k] - 1.9) * cs
+            let bx2 = clx[j] * cs
+            let bz2 = (clz[j] - 1.9) * cs
+            let p0 = v3(pvx + csw * ax - ssw * az, cy0, pvz + ssw * ax + csw * az)
+            let p1 = v3(pvx + csw * bx2 - ssw * bz2, cy0, pvz + ssw * bx2 + csw * bz2)
+            let midz = (clz[k] + clz[j]) * 0.5
+            let base = if midz > 0.34 { rgb(247, 243, 232) } else { rgb(222, 224, 234) }
+            let d = sc.view_depth(vlerp(ctr, vlerp(p0, p1, 0.5), 0.5)) - 0.01
+            sc.face_emissive(layer, base, rgb(236, 240, 250), 0.22 * l.night, v3(0.0, -1.0, 0.0), ctr, p0, p1, p1, d)
+        }
+    }
+
+    // Hanging paper stars (diamonds).
+    let star_spec: [f32; 25] = [
+        -1.75, 0.95, 5.35, 1.0, 0.0,
+        0.65, 1.35, 5.95, 0.0, 1.0,
+        3.85, 2.15, 5.15, 1.0, 2.0,
+        5.35, 0.55, 4.55, 0.0, 3.0,
+        -4.7, 0.75, 4.55, 1.0, 4.0,
+    ]
+    for i in 0..5u64 {
+        let sx0 = star_spec[i * 5u64]
+        let sy0 = star_spec[i * 5u64 + 1u64]
+        let sz0 = star_spec[i * 5u64 + 2u64]
+        let ph = star_spec[i * 5u64 + 4u64]
+        let tw = 0.78 + 0.22 * std.f32.sin(t * 1.4 + ph * 1.9)
+        let r = 0.17 * (0.85 + 0.15 * tw)
+        let sway = std.f32.sin(t * 0.4 + ph) * 0.06
+        let hgt = 1.3
+        let px = sx0 + std.f32.sin(sway) * hgt
+        let pz = sz0 + 1.3 - (1.0 - std.f32.cos(sway)) * hgt
+        let star_c = cmix(rgb(244, 232, 204), rgb(255, 226, 160), l.night * tw)
+        let c = v3(px, sy0, pz)
+        let up = v3(px, sy0, pz + r * 1.25)
+        let dn = v3(px, sy0, pz - r * 1.25)
+        let lf = v3(px - r * 0.85, sy0, pz)
+        let rt = v3(px + r * 0.85, sy0, pz)
+        let dd = sc.view_depth(c) - 0.05
+        sc.face_emissive(layer, star_c, rgb(255, 238, 190), 0.35 * l.night * tw, v3(0.0, -1.0, 0.0), up, rt, dn, dn, dd)
+        sc.face_emissive(layer, star_c, rgb(255, 238, 190), 0.35 * l.night * tw, v3(0.0, -1.0, 0.0), up, dn, lf, lf, dd)
+    }
+}
+
+/// Hanging threads (canvas strokes on the top layer) from above the frame to the mobile anchors.
+pub fn draw_threads(mut c: ui.canvas.Ctx, t: f32, cam: Cam, l: Light) {
+    let b = cam_basis(cam, 960.0, 540.0)
+    let th = ui.canvas.StrokeStyle { width: 0.9, ink: ui.Color.srgb(226u8, 214u8, 190u8, 0.38), caps: ui.CAP_ROUND }
+    // Moon thread.
+    let sway_m = std.f32.sin(t * 0.27 + 0.4) * 0.05
+    let mcx = 2.55 + std.f32.sin(sway_m) * 1.95
+    let mcz = 4.78 - (1.0 - std.f32.cos(sway_m)) * 1.95
+    let top = project(b, v3(mcx + std.f32.sin(sway_m) * 3.2, 1.05, mcz + std.f32.cos(sway_m) * 3.2))
+    let bot = project(b, v3(mcx, 1.05, mcz + 0.76))
+    if top.ok && bot.ok {
+        c.line(ui.canvas.Pt.new(top.x, top.y - 40.0), ui.canvas.Pt.new(bot.x, bot.y), th)
+    }
+    // Cloud threads.
+    let cloud_spec: [f32; 12] = [-3.3, 1.55, 4.95, 1.05, -0.7, 2.05, 5.55, 0.80, 4.9, 1.15, 4.35, 0.90]
+    for ci in 0..3u64 {
+        let cx0 = cloud_spec[ci * 4u64]
+        let cy0 = cloud_spec[ci * 4u64 + 1u64]
+        let cz0 = cloud_spec[ci * 4u64 + 2u64]
+        let sway = std.f32.sin(t * 0.31 + ci.to_f32() * 1.7 + 0.3) * 0.075
+        let pvx = cx0
+        let pvz = cz0 + 1.9
+        let cs = cloud_spec[ci * 4u64 + 3u64]
+        let dx = 0.0
+        let dz = -1.9 * cs
+        let ax = pvx + std.f32.cos(sway) * dx - std.f32.sin(sway) * dz
+        let az = pvz + std.f32.sin(sway) * dx + std.f32.cos(sway) * dz
+        let ptop = project(b, v3(pvx, cy0, pvz + 4.2))
+        let pbot = project(b, v3(ax, cy0, az))
+        if ptop.ok && pbot.ok {
+            c.line(ui.canvas.Pt.new(ptop.x, ptop.y), ui.canvas.Pt.new(pbot.x, pbot.y), th)
+        }
+    }
+    // Star threads.
+    let star_spec: [f32; 25] = [
+        -1.75, 0.95, 5.35, 1.0, 0.0,
+        0.65, 1.35, 5.95, 0.0, 1.0,
+        3.85, 2.15, 5.15, 1.0, 2.0,
+        5.35, 0.55, 4.55, 0.0, 3.0,
+        -4.7, 0.75, 4.55, 1.0, 4.0,
+    ]
+    for i in 0..5u64 {
+        let sx0 = star_spec[i * 5u64]
+        let sy0 = star_spec[i * 5u64 + 1u64]
+        let sz0 = star_spec[i * 5u64 + 2u64]
+        let ph = star_spec[i * 5u64 + 4u64]
+        let sway = std.f32.sin(t * 0.4 + ph) * 0.06
+        let hgt = 1.3
+        let px = sx0 + std.f32.sin(sway) * hgt
+        let pz = sz0 + 1.3 - (1.0 - std.f32.cos(sway)) * hgt
+        let ptop = project(b, v3(sx0, sy0, sz0 + 6.0))
+        let pbot = project(b, v3(px, sy0, pz + 0.22))
+        if ptop.ok && pbot.ok {
+            c.line(ui.canvas.Pt.new(ptop.x, ptop.y), ui.canvas.Pt.new(pbot.x, pbot.y), th)
+        }
+    }
+    let _ = l
+}

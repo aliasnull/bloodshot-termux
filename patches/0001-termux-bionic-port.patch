@@ -1,0 +1,174 @@
+diff --git a/src/linux/compute.c b/src/linux/compute.c
+index 6cd22fc..597ff16 100644
+--- a/src/linux/compute.c
++++ b/src/linux/compute.c
+@@ -6,6 +6,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#define BS_GPU_INFO(...) do { if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr, __VA_ARGS__); } while (0)
+ 
+ typedef struct {
+   Compute *gpu;
+@@ -177,8 +178,10 @@ Compute *bs_compute(void) {
+   dcb.mode=WGPUCallbackMode_AllowSpontaneous;
+   dcb.callback=device; dcb.userdata1=&w;
+   w.done=false;
++  BS_GPU_INFO("compute: request device\n");
+   wgpuAdapterRequestDevice(w.adapter,&dd,dcb);
+   if (wait(&w)) {
++    BS_GPU_INFO("compute: device ready\n");
+     g->queue=wgpuDeviceGetQueue(g->device);
+     if (!g->queue) {
+       wgpuDeviceRelease(g->device);
+@@ -221,14 +224,18 @@ bool bs_pop(Compute *gpu) {
+ }
+ WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry) {
+   if (!gpu || !gpu->device || is_lost(gpu)) return NULL;
++  BS_GPU_INFO("compute: create shader (%s)\n", entry?entry:"?");
+   bs_push(gpu);
+   WGPUShaderModule m=wgpuDeviceCreateShaderModule(gpu->device,md);
++  BS_GPU_INFO("compute: shader module %p\n", (void*)m);
+   if (!bs_pop(gpu) || !m) { if (m) wgpuShaderModuleRelease(m); return NULL; }
+   WGPUComputePipelineDescriptor pd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+   pd.compute.module=m;
+   if (entry) pd.compute.entryPoint=(WGPUStringView){entry,strlen(entry)};
++  BS_GPU_INFO("compute: create pipeline (%s)\n", entry?entry:"?");
+   bs_push(gpu);
+   WGPUComputePipeline pipe=wgpuDeviceCreateComputePipeline(gpu->device,&pd);
++  BS_GPU_INFO("compute: pipeline %p\n", (void*)pipe);
+   wgpuShaderModuleRelease(m);
+   if (!bs_pop(gpu)) { if (pipe) wgpuComputePipelineRelease(pipe); return NULL; }
+   return pipe;
+@@ -253,8 +260,10 @@ bool bs_reserve(Compute *gpu,Storage *buf,size_t n,WGPUBufferUsage usage) {
+   if (buf->size>=n) return true;
+   WGPUBufferDescriptor bd=WGPU_BUFFER_DESCRIPTOR_INIT;
+   bd.size=n; bd.usage=usage;
++  BS_GPU_INFO("compute: buffer %zu B\n", n);
+   bs_push(gpu);
+   WGPUBuffer b=wgpuDeviceCreateBuffer(gpu->device,&bd);
++  BS_GPU_INFO("compute: buffer handle %p\n", (void*)b);
+   if (!bs_pop(gpu) || !b) { if (b) wgpuBufferRelease(b); return false; }
+   bs_release(buf);
+   *buf=(Storage){b,n};
+@@ -279,6 +288,7 @@ bool bs_dispatch_inputs(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline
+                         const Binding *args,unsigned mask,const Extras *extra,unsigned nx,unsigned ny,unsigned nz) {
+   if (!gpu || !gpu->device || is_lost(gpu) || !pipe || !enc || (mask&~511u) || (mask && !args) || !nx || !ny || !nz || nx>65535 || ny>65535 || nz>65535)
+     return false;
++  BS_GPU_INFO("compute: dispatch %ux%ux%u mask=%u\n", nx,ny,nz,mask);
+   WGPUBindGroupEntry entries[15];
+   unsigned count=0;
+   for (unsigned j=0;mask;j++,mask>>=1) {
+@@ -312,6 +322,7 @@ bool bs_dispatch_inputs(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline
+     wgpuComputePassEncoderRelease(pass);
+   }
+   wgpuBindGroupRelease(group);
++  BS_GPU_INFO("compute: dispatch done pass=%p\n", (void*)pass);
+   return pass!=NULL;
+ }
+ static void mapped(WGPUMapAsyncStatus status,WGPUStringView msg,void *ctx,void *) {
+@@ -319,6 +330,7 @@ static void mapped(WGPUMapAsyncStatus status,WGPUStringView msg,void *ctx,void *
+ }
+ bool bs_read_rect(Compute *g,WGPUCommandEncoder enc,Storage from,Storage staging,void *result,
+                   size_t row_bytes,size_t x_off,size_t y_off,size_t copy_bytes,unsigned rows) {
++  BS_GPU_INFO("compute: read rows=%u bytes=%zu+%zu\n", rows, row_bytes, copy_bytes);
+   if (!g || !g->device || !g->queue || is_lost(g) || !enc || !result || !rows || (copy_bytes&3) || (x_off&3) || (row_bytes&3) ||
+       copy_bytes>row_bytes || x_off>row_bytes-copy_bytes) return false;
+   if (copy_bytes && (size_t)rows>SIZE_MAX/copy_bytes) return false;
+diff --git a/src/linux/trace/gpu/closure.wgsl.inc b/src/linux/trace/gpu/closure.wgsl.inc
+index b09c24f..1959c76 100644
+--- a/src/linux/trace/gpu/closure.wgsl.inc
++++ b/src/linux/trace/gpu/closure.wgsl.inc
+@@ -10,12 +10,19 @@ fn normalSample(view:vec3f,a:vec2f,xy:vec2f)->vec3f {
+     let h=t*p.x+cross(v,t)*p.y+v*sqrt(saturate(1.-dot(p,p)));
+     return unit(vec3f(h.xy*a,max(0.,h.z)));
+ }
++// The energy LUT follows the 64K-word Sobol table in the same buffer. Read it
++// through one flat runtime array: Adreno's compiler drops struct member offsets
++// after a large fixed array and returns zeros for a trailing runtime array.
++fn energyAt(i:u32)->vec2f {
++    let j=65536u+2u*i;
++    return vec2f(bitcast<f32>(tables.words[j]),bitcast<f32>(tables.words[j+1u]));
++}
+ fn grid(k:u32,xy:vec2f)->vec2f {
+     let i=vec2u(min(vec2f(26),xy));
+     let d=xy-vec2f(i);
+     let p=k*784u+i.x+28u*i.y;
+-    let a=mix(tables.energy[p],tables.energy[p+1u],d.x);
+-    let b=mix(tables.energy[p+28u],tables.energy[p+29u],d.x);
++    let a=mix(energyAt(p),energyAt(p+1u),d.x);
++    let b=mix(energyAt(p+28u),energyAt(p+29u),d.x);
+     return mix(a,b,d.y);
+ }
+ fn energy(v:vec3f,rough:f32,aniso:f32)->vec2f {
+diff --git a/src/linux/trace/gpu/dispatch.c b/src/linux/trace/gpu/dispatch.c
+index 6b972be..e7929fe 100644
+--- a/src/linux/trace/gpu/dispatch.c
++++ b/src/linux/trace/gpu/dispatch.c
+@@ -196,6 +196,31 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
+     pos+=mlen;
+     memcpy(source+pos,header,hlen);
+     memcpy(source+pos+hlen,kernels,sizeof kernels);
++    const char *dump_path=getenv("BLOODSHOT_DUMP_WGSL");
++    if (dump_path && dump_path[0]) {
++      FILE *df=fopen(dump_path,"wb");
++      if (df) { fwrite(source,1,pos+hlen+sizeof kernels,df); fclose(df); }
++    }
++    const char *override_path=getenv("BLOODSHOT_WGSL_OVERRIDE");
++    if (override_path && override_path[0]) {
++      FILE *of=fopen(override_path,"rb");
++      if (of) {
++        if (fseek(of,0,SEEK_END)==0) {
++          long osz=ftell(of);
++          if (osz>0 && fseek(of,0,SEEK_SET)==0) {
++            char *ov=malloc((size_t)osz+1);
++            if (ov && fread(ov,1,(size_t)osz,of)==(size_t)osz) {
++              ov[osz]=0;
++              free(source);
++              source=ov;
++            } else {
++              free(ov);
++            }
++          }
++        }
++        fclose(of);
++      }
++    }
+     bool ok=(p->path || (p->path=bs_wgsl(g,source,"trace"))!=NULL) &&
+             (!seed || p->seed || (p->seed=bs_wgsl(g,source,"seed"))!=NULL) &&
+             (!bake || p->bake || (p->bake=bs_wgsl(g,source,"bake"))!=NULL);
+diff --git a/src/linux/trace/gpu/film.wgsl.inc b/src/linux/trace/gpu/film.wgsl.inc
+index 5f65526..97d4667 100644
+--- a/src/linux/trace/gpu/film.wgsl.inc
++++ b/src/linux/trace/gpu/film.wgsl.inc
+@@ -28,7 +28,7 @@ struct Object {
+ }
+ struct Node { low:vec3f, list:u32, high:vec3f, escape:u32, }
+ struct Vertex { a:vec4f, b:vec4f, }
+-struct Tables { net:array<u32,65536>, energy:array<vec2f>, }
++struct Tables { words:array<u32>, }
+ struct Pixel {
+     total:vec4f, normalZ:vec4f, tintRough:vec4f,
+     id:u32, samples:u32, second:f32, third:f32,
+@@ -68,7 +68,7 @@ fn draw(n:Net,dim:u32)->f32 {
+     if (dim>=96u) {axis=select(128u,dim-416u,dim>=512u);}
+     if ((cam.mode&4u)!=0u || axis>=128u) {return number(hash32(n.seed+dim+0x9e3779b9u*n.sample));}
+     let k=hash32(n.seed+dim);
+-    var v=(tables.net[64u*n.sample+axis/2u]>>(16u*(axis&1u)))&65535u;
++    var v=(tables.words[64u*n.sample+axis/2u]>>(16u*(axis&1u)))&65535u;
+     v^=v*0x3d20adeau;
+     v=(v+k)*((k>>16u)|1u);
+     v^=v*0x05526c56u;
+diff --git a/src/package.blood b/src/package.blood
+index 73b7251..9a64a6a 100644
+--- a/src/package.blood
++++ b/src/package.blood
+@@ -16,7 +16,7 @@ Package {
+     ]
+     ffi: .Some { value: Ffi {
+         symbols: ["bloodshot_*"]
+-        linux: Link {
++        common: Link {
+             c_sources: ["linux/canvas.c", "linux/layer.c", "linux/stamps.c", "linux/custom.c", "linux/text.c", "linux/outline.c", "linux/image.c", "linux/video.c", "linux/linear.c", "linux/linear_optical.c", "linux/linear_writer.c", "linux/linear_seq.c", "linux/exr.c", "linux/exr_decode.c", "linux/exr_plate.c", "linux/unsupported.c", "linux/plane.c", "linux/surface.c", "linux/cylinder.c", "linux/recovery.c",
+                 "linux/fx_banks.c", "linux/negative.c", "linux/aperture.c", "linux/bloom.c", "linux/compute.c", "linux/rows.c", "linux/receipt.c", "linux/project_os.c", "linux/stamp/compiler.c", "linux/stamp/record.c", "linux/stamp/volume.c",
+                 "linux/trace/gpu/dispatch.c", "linux/trace/gpu/packet.c", "linux/trace/gpu/pages.c",

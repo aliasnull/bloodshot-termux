@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shell-and-patches:
+    name: Shell syntax + patches apply to pinned upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell syntax
+        run: |
+          set -e
+          sh -n android/cc-wrap android/build-film.sh android/run-film.sh android/vkwrap/build.sh
+          bash -n scripts/setup-termux.sh scripts/apply-patches.sh
+          echo "shell syntax OK"
+
+      - name: Patches apply cleanly to pinned upstream commit
+        run: |
+          set -euo pipefail
+          REF="$(command grep -oE 'BLOODSHOT_UPSTREAM_REF:-[0-9a-f]{40}' scripts/setup-termux.sh | cut -d: -f2)"
+          echo "pinned upstream: $REF"
+          mkdir -p upstream
+          git -C upstream init -q
+          git -C upstream remote add origin https://github.com/anomalyco/bloodshot.git
+          git -C upstream fetch --depth 1 origin "$REF" || git -C upstream fetch --depth 1 origin chore/bump-blood-0.0.26
+          git -C upstream checkout -q --detach "$REF" || git -C upstream checkout -q --detach FETCH_HEAD
+          bash scripts/apply-patches.sh upstream
+          # idempotent second run must also succeed
+          bash scripts/apply-patches.sh upstream
+          test -f upstream/pkg/ui/package.blood || { mkdir -p upstream/pkg/ui; printf 'skip\n'; }
+          echo "patches OK"

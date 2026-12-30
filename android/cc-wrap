@@ -1,0 +1,46 @@
+#!/bin/sh
+# BLOOD_CC wrapper for building Bloodshot for android-arm64 on Termux.
+# Adds Termux prefix headers/libs, the extracted wgpu-native Android prefix,
+# and a small API-28 compatibility shim.
+set -eu
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+ANDROID_DIR="${BLOODSHOT_ANDROID_DIR:-$SCRIPT_DIR}"
+WGPU="${BLOODSHOT_WGPU_HOME:-$ROOT_DIR/deps/wgpu-29}"
+CC="${BLOODSHOT_REAL_CC:-$PREFIX/bin/clang}"
+
+mode=link
+has_c=0
+for a in "$@"; do
+  case "$a" in
+    --version|-version|-v|-dumpversion|-dumpmachine|-print-*|--help) mode=probe ;;
+    -E|-c|-S|-fsyntax-only|-M|-MM) [ "$mode" = probe ] || mode=compile ;;
+    *.c|*.C|*.m) has_c=1 ;;
+  esac
+done
+
+INCS="-I$PREFIX/include -I$PREFIX/include/harfbuzz -I$PREFIX/include/freetype2 -I$PREFIX/include/fribidi -I$PREFIX/include/cairo -I$PREFIX/include/fontconfig -I$PREFIX/include/libexif -I$PREFIX/include/GL -I$PREFIX/include/libpng16 -I$WGPU/include"
+
+case "$mode" in
+  probe)
+    exec "$CC" "$@"
+    ;;
+  compile)
+    if [ "$has_c" = 1 ]; then
+      exec "$CC" $INCS -include "$ANDROID_DIR/android_compat.h" "$@"
+    fi
+    exec "$CC" $INCS "$@"
+    ;;
+  link)
+    COMPAT_O="$ANDROID_DIR/android_compat.o"
+    if [ ! -f "$COMPAT_O" ] || [ "$ANDROID_DIR/android_compat.c" -nt "$COMPAT_O" ]; then
+      "$CC" -c -fPIC -O2 -include "$ANDROID_DIR/android_compat.h" \
+        "$ANDROID_DIR/android_compat.c" -o "$COMPAT_O" >&2
+    fi
+    exec "$CC" $INCS \
+      -L"$PREFIX/lib" -L"$WGPU/lib" \
+      -Wl,-rpath,"$PREFIX/lib" -Wl,-rpath,"$WGPU/lib" \
+      "$@" "$COMPAT_O"
+    ;;
+esac
