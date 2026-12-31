@@ -2,7 +2,7 @@
 
 A 120-second procedural 2.5D paper-diorama film — **written, folded and synthesized in Blood**,
 built and rendered on a phone with [Bloodshot on Termux](../../../../README.md). Paper City is the
-port's showcase film: it exercises the 2D/2.5D canvas, text, audio synthesis and FFmpeg encode
+port's end-to-end test film: it exercises the 2D/2.5D canvas, text, audio synthesis and FFmpeg encode
 paths end to end on android-arm64. There are no image, texture, model, sample or voiceover assets.
 
 ![Paper City — key frame](../../../../verification/paper-city/frames/t30s.png)
