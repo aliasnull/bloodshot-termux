@@ -68,6 +68,13 @@ Any upstream film works the same way, e.g. `bash android/build-film.sh copper_re
 `bash android/build-film.sh celadon`. For a film that is already part of the upstream
 checkout (`src/examples/...`), just build it by its short name.
 
+## Next steps
+
+- Make your own film: **[FILMS.md](FILMS.md)**.
+- Using Bloodshot from a coding agent: **[AGENTS.md](AGENTS.md)**.
+- Timings and what a phone can/cannot do: **[RENDERING.md](RENDERING.md)**.
+- Upstream release automation: **[CI.md](CI.md)**.
+
 ## What the scripts do
 
 | File | Role |

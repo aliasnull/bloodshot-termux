@@ -16,8 +16,8 @@ compiles to a native Android ELF (`/system/bin/linker64`, API 28+) and renders o
 
 > [!WARNING]
 > **Bloodshot is early (`0.1.0`) and will change a lot, with no backward compatibility before
-> `1.0`.** It targets Blood `0.0.26`. Everything in this warning applies to this port too — it
-> is the same software, just built for Termux.
+> `1.0`.** It targets Blood `0.0.26`. This warning applies to this port too — it is the same
+> software, just built for Termux.
 
 > [!NOTE]
 > **This is a port, not a fork.** All credit belongs to
@@ -28,18 +28,17 @@ compiles to a native Android ELF (`/system/bin/linker64`, API 28+) and renders o
 
 ## What works on Termux
 
-- **Films as native binaries.** Bloodshot compiles a film into a single android-arm64 ELF —
-  no interpreter, no runtime bundle. `celadon` (3D path-traced flagship), `copper_relay`
-  (2D short with synthesized audio) and other upstream examples build and run.
-- **2D / 2.5D stage and typography.** Shape, layer, text and canvas rendering with
-  system fontconfig fonts, titles and motion blur.
-- **Audio.** `pkg/audio` synthesis, mastering (BS.1770-4 LUFS / true-peak limiter) and the
-  Score / sfx DSL run on-device; FFmpeg (from Termux) muxes H.264 + AAC MP4.
-- **Lint / verify.** `--lint --json` (motion, layout, contrast, triangle budget, audio QA)
+- **Films as native binaries.** A film is a Blood program that compiles to a single
+  android-arm64 ELF — no interpreter, no runtime bundle. Upstream's `celadon` (3D path-traced
+  flagship), `copper_relay` (2D short with synthesized audio) and your own films build and run.
+- **2D / 2.5D stage and typography** with system fontconfig fonts, titles, canvas strokes and
+  motion blur — the fastest path on a phone.
+- **3D path tracing** (`Scene3D` / `Trace3D`): CPU tracer works out of the box; the Vulkan GPU
+  tracer works on Adreno 730 through the bundled `libvkwrap.so` shader-optimizer proxy.
+- **Audio.** `pkg/audio` synthesis, `audio.Score`, `audio.sfx.Track` and BS.1770-4 mastering
+  run on-device; Termux FFmpeg muxes H.264 + AAC MP4.
+- **Lint / verify.** `--lint --json` (layout, motion, contrast, triangle budget, audio QA)
   runs on-device.
-- **3D path tracer.** CPU tracer (`BLOODSHOT_TRACE=cpu`, default) works out of the box; the
-  Vulkan GPU tracer (`BLOODSHOT_TRACE=wgpu`) works on Adreno 730 through the bundled
-  `libvkwrap.so` shader-optimizer proxy.
 - **Upstream watcher.** A GitHub Actions workflow checks upstream release tags, applies
   `patches/`, builds the Termux binaries in a native arm64 Termux container and publishes a
   release under the **same tag as upstream** — see [docs/CI.md](docs/CI.md).
@@ -55,20 +54,44 @@ cd bloodshot-termux
 bash scripts/setup-termux.sh
 ```
 
-Then build and run a film:
+Then build and run any film:
 
 ```sh
-bash android/build-film.sh paper_city
-bash android/run-film.sh paper_city --lint --json
-bash android/run-film.sh paper_city --still work/t30s.png --at 30s
-bash android/run-film.sh paper_city -o work/paper_city.mp4 --crf 20 --resume
+bash android/build-film.sh copper_relay
+bash android/run-film.sh copper_relay --lint --json
+bash android/run-film.sh copper_relay --still work/f90.png --at f90
+bash android/run-film.sh copper_relay -o work/relay.mp4
 ```
 
 Full instructions, what the setup script does, environment variables and troubleshooting:
 **[docs/INSTALL.md](docs/INSTALL.md)**.
 
-Upstream films (`celadon`, `copper_relay`, …) already live in the fetched `upstream/` tree and
-build the same way: `bash android/build-film.sh celadon`.
+## Make your own film
+
+Bloodshot is code-first: you write a film in Blood (`t_ns -> Frame`, a pure function of time)
+instead of editing a timeline. Put your film in `android/films/<short_name>/` (or work from an
+upstream example), then build, lint, inspect stills and render:
+
+```sh
+bash android/build-film.sh my_film
+bash android/run-film.sh my_film --lint --json
+bash android/run-film.sh my_film --still work/f30.png --at 30s
+bash android/run-film.sh my_film -o work/my_film.mp4 --crf 20 --resume
+```
+
+You can make 2D motion graphics and kinetic type, 2.5D films with your own software shading,
+3D path-traced scenes, simulations and synthesized scores. Where films live, a minimal film
+skeleton, the working loop, budgets and rules: **[docs/FILMS.md](docs/FILMS.md)**. The full
+API guides ship with the upstream checkout (`upstream/skills/bloodshot/`, `upstream/docs/`).
+
+## For agents
+
+Bloodshot is built to be driven by coding agents: films are code, the verifier is
+deterministic, and the upstream repository ships its own agent rules (`upstream/AGENTS.md`)
+and a Bloodshot skill (`upstream/skills/bloodshot/SKILL.md` + `references/`), including a
+catalog command to search the API. After `scripts/setup-termux.sh` those files are in
+`upstream/`; point your agent at them and at **[docs/AGENTS.md](docs/AGENTS.md)** for the
+Termux-specific workflow, commands and constraints.
 
 ## How the port works
 
@@ -105,67 +128,97 @@ build the same way: `bash android/build-film.sh celadon`.
   and replaces large modules with `spirv-opt -O` output (cached). Verified against lavapipe:
   max pixel diff 6/255, mean 0.006/255.
 
-## Rendering times
+## Capabilities & limitations
 
-Measured on the test device — Nothing/AIN065, Android 16, Snapdragon 8 Gen 1 (Adreno 730):
-film build ~1–3 min, lint ~14 s, still ~0.9 s, a full 120 s 1080p24 film with motion blur
-**19 min 14 s** (~2.4 fps), soundtrack export ~18 s. Full tables, motion-blur trade-offs and
-expectations for other hardware: **[docs/RENDERING.md](docs/RENDERING.md)**.
+What a phone can and cannot do (measured on the test device: Nothing/AIN065, Android 16,
+Snapdragon 8 Gen 1 / Adreno 730, Termux):
 
-## Showcase: Paper City
+| Capability | On Termux |
+|---|---|
+| 2D Stage films: shapes, text, kinetic type, diagrams (1080p60) | ✅ fastest path |
+| Custom 2.5D software-rendered films (1080p24, 16-tap motion blur) | ✅ ~0.4 s/frame |
+| Audio synthesis, mixing, BS.1770-4 mastering; MP4/WebM/GIF encode | ✅ on-device |
+| `--lint --json`, `--stills`, `--crop`, `--dump-layout`, `--params`, `--resume` | ✅ |
+| 3D path tracing on CPU | ✅ ~17 s per 1080p 8 spp still — stills and short clips only |
+| 3D path tracing on GPU (Vulkan) | ✅ Adreno 730 only (verified), via `libvkwrap.so` + `spirv-tools`; slower than CPU at 1080p |
+| 4K, high-fps 3D, multi-minute path-traced films | ❌ not practical (heat, memory, hours of render) |
+| Interactive `--preview` window | ❌ not covered (needs a desktop window host) |
+| Custom GLSL shader stamps (`Stage.shader`) | ❌ needs `glslc` (`shaderc`), not installed in testing |
+| macOS-only features (MetalRT, OIDN denoise), hardware encoders | ❌ Linux/Android host path only |
+| ProRes / EXR / alpha outputs, WebM/GIF on device | ⚠️ untested here (FFmpeg 9.1 is installed; only H.264+AAC MP4 was verified) |
 
-[`android/films/paper_city/`](android/films/paper_city/README.md) is a 120-second procedural
-2.5D film written entirely in Blood and used as the port's end-to-end test (stage, PBR
-shading with HDRI lighting / soft shadows / ambient occlusion / normal mapping, typography,
-synthesized score + foley, motion blur, FFmpeg encode).
+Other real limitations:
 
-![Paper City — 120 s procedural film](verification/paper-city/paper_city-1080p24.mp4)
+- **Unofficial port, pre-alpha.** Same maturity caveats as upstream Bloodshot `0.1.0` (no
+  backward compatibility before `1.0`, crypto/TLS unaudited). Verified on one device; other
+  Android versions and SoCs are untested.
+- **Rendering is CPU-bound single-process code.** Times scale with single-core speed; motion
+  blur is the dominant cost (tap count × frame cost). Full video renders happen on-device —
+  CI builds binaries, not videos.
+- **Upstream test gate not run on the phone.** `./scripts/bloodshot check` / the full test
+  suite were not executed here; verification is per-film `--lint` + stills + full render
+  (see [`verification/`](verification/README.md)).
+- **Upstream launcher vs this port.** `upstream/scripts/bloodshot` targets desktop hosts; on
+  Termux use `android/build-film.sh` and `android/run-film.sh`.
+- **Packaging.** Install is from source via `scripts/setup-termux.sh`; there is no Termux
+  `.deb` package yet. Releases carry the built binaries + patches.
+- **Upstream watcher** needs the `ubuntu-24.04-arm` runner and a manual patch refresh when
+  upstream refactors the files in `patches/`; its full container build path has not yet run
+  end-to-end at the time of writing.
+
+## Rendering time — by type of video
+
+Measured on the test phone (1920×1080, CPU renderer). Extrapolated rows are simple scalings —
+calibrate with a still and a short `--from/--to` range for your own film.
+
+| Video type | Time |
+|---|---|
+| Film build (incremental; Blood compile + link) | ~1–3 min |
+| First full engine build (one time, ~80 C sources) | ~15–20 min |
+| 2D Stage film, 1080p60, 1× shutter, 2.5 s (`copper_relay`) | **27 s** measured (~5.4 fps) |
+| 2D Stage film, 1080p60, 1× shutter, 30 s / 60 s | ~5–6 min / ~10–12 min (extrapolated) |
+| Same 2D film with auto motion blur (up to 16 taps) | up to ~8–16× slower |
+| 2.5D film, 1080p24, 16-tap blur, 120 s (Paper City) | **19 min 14 s** measured (~2.4 fps) |
+| 2.5D film, 1080p24, 16-tap blur, 30 s / 60 s | ~5 min / ~10 min (extrapolated) |
+| 2.5D film, 1080p24, no blur, 120 s | ~3–5 min (extrapolated) |
+| 3D path-traced still, 1080p, 8 spp (CPU, `celadon`) | **~17 s** measured |
+| 3D path-traced clip, 1080p24, 2 spp / 8 spp, 5 s | ~10–15 min / ~35–40 min (extrapolated) |
+| 3D path-traced clip, 1080p24, 8 spp, 30 s | ~3.5–4 h (extrapolated — not practical) |
+| Soundtrack synthesis + master, 120 s | **~18 s** measured |
+| Stills / crop inspect | ~1 s each |
+| Compact re-encode of a 120 s 1080p24 master (CRF 25) | ~2 min measured |
+
+Full per-task commands, motion-blur trade-offs, desktops-vs-phone expectations and the
+capability table: **[docs/RENDERING.md](docs/RENDERING.md)**.
+
+## Verification: port test film (Paper City)
+
+[`android/films/paper_city/`](android/films/paper_city/README.md) is **not** the subject of
+this repository — it is the end-to-end test fixture we wrote to prove Bloodshot works on
+Termux (stage, custom 2.5D renderer with PBR/HDRI/soft shadows/AO/normal mapping, typography,
+synthesized score + foley, motion blur, FFmpeg encode). It compiles to a 5.4 MB android-arm64
+binary and renders 120 s of 1080p24 in 19 min on the phone, with lint clean.
+
+![Paper City — 120 s procedural test film](verification/paper-city/paper_city-1080p24.mp4)
 
 [![Paper City poster](verification/paper-city/frames/t30s.png)](verification/paper-city/paper_city-1080p24.mp4)
 
 ▶ [Open / download the film](verification/paper-city/paper_city-1080p24.mp4) ·
-📖 [Paper City README](android/films/paper_city/README.md) ·
-✅ [verification artifacts](verification/paper-city/README.md)
-
-## Verification
+📖 [film README](android/films/paper_city/README.md) ·
+✅ [artifacts](verification/paper-city/README.md)
 
 Device runs, lint JSON, hashes and screenshots live in [`verification/`](verification/README.md):
-
-- [legacy-port](verification/legacy-port/README.md) — bionic-only ELF proof, `celadon` CPU vs
-  Adreno GPU vs lavapipe, `copper_relay` film + audio.
-- [paper-city](verification/paper-city/README.md) — full film, lint (`clean: true`, 2880
-  frames, 0 findings, 4070/4096 triangles, audio QA passed), key frames, soundtrack analysis.
-
-## Limitations
-
-- **Unofficial port, pre-alpha.** Same maturity/instability caveats as upstream Bloodshot
-  `0.1.0` (no backward compatibility before `1.0`, crypto/TLS unaudited). Tested on one
-  device (Nothing/AIN065, Android 16, Adreno 730); other Android versions/SoCs are untested.
-- **Host support is Termux only.** There is no Android GUI app, no macOS/Windows host here;
-  interactive `--preview` needs a native window host and is not covered by the scripts.
-- **GPU path caveats.** The Vulkan compute tracer works on Adreno 730 with the `libvkwrap.so`
-  proxy (`spirv-opt` required); the CPU tracer is default and faster for 1080p 3D stills.
-  The proxy is vendor-neutral in design but only Adreno 730 was verified.
-- **Custom shader stamps** (`Stage.shader` with custom GLSL) need `glslc` from `shaderc`,
-  which was not installed during testing.
-- **Upstream test suite** (`./scripts/bloodshot check` / `test`) has not been run on the
-  phone; verification is the per-film lint + stills + full render listed above.
-- **Packaging.** Installation is from source via the setup script; there is no Termux `.deb`
-  package yet. The releases carry the built binaries + patches.
-- **Rendering is CPU-bound.** The 2D/2.5D renderer is single-process CPU code; motion blur is
-  the main cost. Full video renders are done on-device (CI builds binaries, not videos).
-- **Upstream watcher** needs the `ubuntu-24.04-arm` runner and a manual patch refresh when
-  upstream refactors the files in `patches/`; the Termux Docker image is used because bionic
-  binaries cannot run on glibc runners.
-- **Films in this repo** (`android/films/paper_city`) are port test fixtures; their own
-  limitations are listed in [the film README](android/films/paper_city/README.md).
+[legacy-port](verification/legacy-port/README.md) (bionic ELF proof, `celadon` CPU vs Adreno
+GPU vs lavapipe, `copper_relay`) and [paper-city](verification/paper-city/README.md).
 
 ## Repository layout
 
 ```
 README.md              this file
 docs/INSTALL.md        Termux install + scripts + troubleshooting
-docs/RENDERING.md      build/lint/render timings and benchmarks
+docs/FILMS.md          make your own film: layout, skeleton, loop, rules
+docs/AGENTS.md         using Bloodshot with coding agents on Termux
+docs/RENDERING.md      timings, time estimator, phone capabilities
 docs/CI.md             CI, upstream watcher and release automation
 patches/               minimal Termux/bionic diffs against upstream
 scripts/               setup-termux.sh, apply-patches.sh
