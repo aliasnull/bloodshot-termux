@@ -5,9 +5,9 @@
 #
 # What it does:
 #   1. Fetches the pinned upstream Bloodshot commit into upstream/.
-#   2. Runs upstream's install-toolchain.sh to stage pkg/ and the Blood 0.0.26 toolchain.
-#   3. Replaces the compiler with the bionic Blood 0.0.26 build (patelakash007/Blood-Termux
-#      v0.0.26), verifies its SHA-256 and seals std-store on the phone with Termux clang.
+#   2. Runs upstream's install-toolchain.sh to stage pkg/ and the Blood 0.0.28 toolchain.
+#   3. Replaces the compiler with the bionic Blood 0.0.28 build (patelakash007/Blood-Termux
+#      v0.0.28), verifies its SHA-256 and seals std-store on the phone with Termux clang.
 #   4. Applies patches/*.patch (the minimal changes needed for bionic / Termux).
 #   5. Downloads wgpu-native v29.0.1.1 for android-aarch64 into deps/wgpu-29.
 #   6. Builds the Vulkan shader-optimizer proxy (android/vkwrap/libvkwrap.so).
@@ -18,17 +18,17 @@ U="$ROOT/upstream"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 
 UPSTREAM_REPO="${BLOODSHOT_UPSTREAM_REPO:-https://github.com/anomalyco/bloodshot.git}"
-UPSTREAM_REF="${BLOODSHOT_UPSTREAM_REF:-d4907bcc55dc0484dc63fcafeaeab30393fe9495}"
+UPSTREAM_REF="${BLOODSHOT_UPSTREAM_REF:-9fd005e930794e6c2ebf5377ba3843671902202c}"
 UPSTREAM_BRANCH="${BLOODSHOT_UPSTREAM_BRANCH:-chore/bump-blood-0.0.26}"
 
-BLOOD_SHA="5e39bf1df33b6f948a10ad29dc8060682bf0233d"   # anomalyco/blood tag v0.0.26
-BLOOD_VER="0.0.26"
+BLOOD_SHA="c3b7430d145ebedb7248e0b92a86780d14c8c211"   # anomalyco/blood tag v0.0.28
+BLOOD_VER="0.0.28"
 TC="$U/.toolchain/blood-${BLOOD_VER}-${BLOOD_SHA:0:9}"
 BT_REPO="patelakash007/Blood-Termux"
 BT_TAG="v${BLOOD_VER}"
 BT_BASE="https://github.com/$BT_REPO/releases/download/$BT_TAG"
-BLOOD_BIN_SHA="3340a7c73eb7e97260d87602f862f359abd0e709c88b416cd516c8add15a6823"
-BLOOD_STD_SRC_SHA="2396022ba959e5062ad7d5073a19d5ffe6bce9e8983f47e2b2a707a4cb33e8ca"
+BLOOD_BIN_SHA="8f809e78066bfb323273af1abaf8515c7b836fab67a7338f9538b831dc52f7e8"
+BLOOD_STD_SRC_SHA="7f071719e87b92d477b7b95d97f03b441f511af1c1d13cfa8af5b27dbb6da106"
 
 WGPU_URL="${BLOODSHOT_WGPU_URL:-https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-android-aarch64-release.zip}"
 WGPU_SHA="721741f1b05a20c1738166bedf7a5efb2ba4b382da689526d3fc33de22bdd573"
@@ -63,17 +63,17 @@ if [ "$(git -C "$U" rev-parse HEAD 2>/dev/null || true)" != "$UPSTREAM_REF" ]; t
     || git -C "$U" checkout -q --detach FETCH_HEAD
 fi
 
-# 2. Stage pkg/ and the stock Blood 0.0.26 toolchain (upstream installer handles the
+# 2. Stage pkg/ and the stock Blood 0.0.28 toolchain (upstream installer handles the
 #    Linux aarch64 bundle + pkg/ snapshot; the compiler is replaced in step 3).
 if [ ! -f "$U/pkg/ui/package.blood" ] || [ ! -x "$TC/bin/blood" ]; then
   say "staging upstream pkg/ and toolchain (one-time download)..."
   ( cd "$U" && bash scripts/install-toolchain.sh )
 fi
 
-# 3. Bionic Blood 0.0.26 compiler + on-phone std-store seal.
+# 3. Bionic Blood 0.0.28 compiler + on-phone std-store seal.
 mkdir -p "$TC/bin"
 if [ "$(sha_of "$TC/bin/blood" 2>/dev/null || true)" != "$BLOOD_BIN_SHA" ]; then
-  say "installing Blood 0.0.26 bionic compiler..."
+  say "installing Blood 0.0.28 bionic compiler..."
   curl -fsSL --retry 3 -o "$TMP/blood-android-arm64" "$BT_BASE/blood-android-arm64"
   [ "$(sha_of "$TMP/blood-android-arm64")" = "$BLOOD_BIN_SHA" ] || die "blood-android-arm64 checksum mismatch"
   install -m 755 "$TMP/blood-android-arm64" "$TC/bin/blood"

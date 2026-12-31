@@ -2,7 +2,7 @@
 
 [![Termux](https://img.shields.io/badge/Termux-android--arm64-000000?logo=android&logoColor=white)](https://termux.dev)
 [![libc](https://img.shields.io/badge/libc-bionic-blue)](#how-the-port-works)
-[![Blood](https://img.shields.io/badge/Blood-0.0.26-orange)](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+[![Blood](https://img.shields.io/badge/Blood-0.0.28-orange)](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
 [![Upstream](https://img.shields.io/badge/upstream-anomalyco%2Fbloodshot-8a2be2?logo=github&logoColor=white)](https://github.com/anomalyco/bloodshot)
 [![CI](https://github.com/aliasnull/bloodshot-termux/actions/workflows/ci.yml/badge.svg)](https://github.com/aliasnull/bloodshot-termux/actions/workflows/ci.yml)
 [![Upstream watcher](https://github.com/aliasnull/bloodshot-termux/actions/workflows/upstream-watch.yml/badge.svg)](https://github.com/aliasnull/bloodshot-termux/actions/workflows/upstream-watch.yml)
@@ -16,7 +16,7 @@ compiles to a native Android ELF (`/system/bin/linker64`, API 28+) and renders o
 
 > [!WARNING]
 > **Bloodshot is early (`0.1.0`) and will change a lot, with no backward compatibility before
-> `1.0`.** It targets Blood `0.0.26`. This warning applies to this port too — it is the same
+> `1.0`.** It targets Blood `0.0.28`. This warning applies to this port too — it is the same
 > software, just built for Termux.
 
 > [!NOTE]
@@ -96,7 +96,7 @@ Termux-specific workflow, commands and constraints.
 ## How the port works
 
 ```
- scripts/setup-termux.sh   fetch upstream commit -> stage pkg/ -> bionic Blood 0.0.26
+ scripts/setup-termux.sh   fetch upstream commit -> stage pkg/ -> bionic Blood 0.0.28
                            -> seal std-store on-device -> apply patches -> wgpu-native -> vkwrap
  android/cc-wrap           BLOOD_CC wrapper: Termux headers/libs, wgpu-29, android_compat shim
  android/android_compat.*  API-28 bionic shims (_GNU_SOURCE, renameat2 via syscall)
@@ -107,8 +107,8 @@ Termux-specific workflow, commands and constraints.
 ```
 
 - **Compiler.** Upstream's toolchain installer has no Android host, so the setup script uses
-  the unmodified Blood 0.0.26 compiler cross-built for Termux
-  ([patelakash007/Blood-Termux](https://github.com/patelakash007/Blood-Termux) `v0.0.26`,
+  the unmodified Blood 0.0.28 compiler cross-built for Termux
+  ([patelakash007/Blood-Termux](https://github.com/patelakash007/Blood-Termux) `v0.0.28`,
   SHA-256 verified) and **seals `std-store` on the phone** with Termux clang. The stock Linux
   aarch64 bundle is only used by upstream's installer to stage the pinned `pkg/` snapshot,
   then replaced by the bionic compiler.
@@ -231,4 +231,4 @@ verification/          saved outputs (legacy-port/, paper-city/)
 Bloodshot and Blood are © Anomaly, MIT licensed ([LICENSE](LICENSE)); this port keeps the
 upstream license. The bionic Blood compiler comes from
 [patelakash007/Blood-Termux](https://github.com/patelakash007/Blood-Termux) (unmodified
-upstream Blood 0.0.26 cross-compiled for Termux). Thanks to both projects.
+upstream Blood 0.0.28 cross-compiled for Termux). Thanks to both projects.

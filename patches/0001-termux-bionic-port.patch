@@ -1,16 +1,16 @@
 diff --git a/src/linux/compute.c b/src/linux/compute.c
-index 6cd22fc..597ff16 100644
+index 71404e7..1f2c62d 100644
 --- a/src/linux/compute.c
 +++ b/src/linux/compute.c
-@@ -6,6 +6,7 @@
- #include <stdio.h>
+@@ -7,6 +7,7 @@
  #include <stdlib.h>
  #include <string.h>
+ #include "compute_instance.h"
 +#define BS_GPU_INFO(...) do { if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr, __VA_ARGS__); } while (0)
  
- typedef struct {
-   Compute *gpu;
-@@ -177,8 +178,10 @@ Compute *bs_compute(void) {
+ static_assert(BS_STORAGE_LIMIT==BS_COMPUTE_BASE_STORAGE_BYTES &&
+               BS_STORAGE_MAX==BS_COMPUTE_MAX_STORAGE_BYTES);
+@@ -256,8 +257,10 @@ Compute *bs_compute(void) {
    dcb.mode=WGPUCallbackMode_AllowSpontaneous;
    dcb.callback=device; dcb.userdata1=&w;
    w.done=false;
@@ -21,7 +21,7 @@ index 6cd22fc..597ff16 100644
      g->queue=wgpuDeviceGetQueue(g->device);
      if (!g->queue) {
        wgpuDeviceRelease(g->device);
-@@ -221,14 +224,18 @@ bool bs_pop(Compute *gpu) {
+@@ -328,14 +331,18 @@ bool bs_pop(Compute *gpu) {
  }
  WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry) {
    if (!gpu || !gpu->device || is_lost(gpu)) return NULL;
@@ -40,7 +40,7 @@ index 6cd22fc..597ff16 100644
    wgpuShaderModuleRelease(m);
    if (!bs_pop(gpu)) { if (pipe) wgpuComputePipelineRelease(pipe); return NULL; }
    return pipe;
-@@ -253,8 +260,10 @@ bool bs_reserve(Compute *gpu,Storage *buf,size_t n,WGPUBufferUsage usage) {
+@@ -363,8 +370,10 @@ bool bs_reserve(Compute *gpu,Storage *buf,size_t n,WGPUBufferUsage usage) {
    if (buf->size>=n) return true;
    WGPUBufferDescriptor bd=WGPU_BUFFER_DESCRIPTOR_INIT;
    bd.size=n; bd.usage=usage;
@@ -51,7 +51,7 @@ index 6cd22fc..597ff16 100644
    if (!bs_pop(gpu) || !b) { if (b) wgpuBufferRelease(b); return false; }
    bs_release(buf);
    *buf=(Storage){b,n};
-@@ -279,6 +288,7 @@ bool bs_dispatch_inputs(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline
+@@ -389,6 +398,7 @@ bool bs_dispatch_inputs(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline
                          const Binding *args,unsigned mask,const Extras *extra,unsigned nx,unsigned ny,unsigned nz) {
    if (!gpu || !gpu->device || is_lost(gpu) || !pipe || !enc || (mask&~511u) || (mask && !args) || !nx || !ny || !nz || nx>65535 || ny>65535 || nz>65535)
      return false;
@@ -59,15 +59,7 @@ index 6cd22fc..597ff16 100644
    WGPUBindGroupEntry entries[15];
    unsigned count=0;
    for (unsigned j=0;mask;j++,mask>>=1) {
-@@ -312,6 +322,7 @@ bool bs_dispatch_inputs(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline
-     wgpuComputePassEncoderRelease(pass);
-   }
-   wgpuBindGroupRelease(group);
-+  BS_GPU_INFO("compute: dispatch done pass=%p\n", (void*)pass);
-   return pass!=NULL;
- }
- static void mapped(WGPUMapAsyncStatus status,WGPUStringView msg,void *ctx,void *) {
-@@ -319,6 +330,7 @@ static void mapped(WGPUMapAsyncStatus status,WGPUStringView msg,void *ctx,void *
+@@ -429,6 +439,7 @@ static void mapped(WGPUMapAsyncStatus status,WGPUStringView msg,void *ctx,void *
  }
  bool bs_read_rect(Compute *g,WGPUCommandEncoder enc,Storage from,Storage staging,void *result,
                    size_t row_bytes,size_t x_off,size_t y_off,size_t copy_bytes,unsigned rows) {
@@ -76,7 +68,7 @@ index 6cd22fc..597ff16 100644
        copy_bytes>row_bytes || x_off>row_bytes-copy_bytes) return false;
    if (copy_bytes && (size_t)rows>SIZE_MAX/copy_bytes) return false;
 diff --git a/src/linux/trace/gpu/closure.wgsl.inc b/src/linux/trace/gpu/closure.wgsl.inc
-index b09c24f..1959c76 100644
+index d508b66..e17fe35 100644
 --- a/src/linux/trace/gpu/closure.wgsl.inc
 +++ b/src/linux/trace/gpu/closure.wgsl.inc
 @@ -10,12 +10,19 @@ fn normalSample(view:vec3f,a:vec2f,xy:vec2f)->vec3f {
@@ -101,18 +93,19 @@ index b09c24f..1959c76 100644
      return mix(a,b,d.y);
  }
  fn energy(v:vec3f,rough:f32,aniso:f32)->vec2f {
-diff --git a/src/linux/trace/gpu/dispatch.c b/src/linux/trace/gpu/dispatch.c
-index 6b972be..e7929fe 100644
---- a/src/linux/trace/gpu/dispatch.c
-+++ b/src/linux/trace/gpu/dispatch.c
-@@ -196,6 +196,31 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
-     pos+=mlen;
-     memcpy(source+pos,header,hlen);
-     memcpy(source+pos+hlen,kernels,sizeof kernels);
+diff --git a/src/linux/trace/gpu/dispatch_cache.h b/src/linux/trace/gpu/dispatch_cache.h
+index f1dc64e..725bd2d 100644
+--- a/src/linux/trace/gpu/dispatch_cache.h
++++ b/src/linux/trace/gpu/dispatch_cache.h
+@@ -261,6 +261,32 @@ static Kernels *compile(Compute *g,SharedCache *sc,uint64_t key,bool seed,bool b
+     pos+=medlen;
+     memcpy(source+pos,sp,splen);
+     memcpy(source+pos+splen,me,melen);
++    size_t total=pos+medlen+splen+melen;
 +    const char *dump_path=getenv("BLOODSHOT_DUMP_WGSL");
 +    if (dump_path && dump_path[0]) {
 +      FILE *df=fopen(dump_path,"wb");
-+      if (df) { fwrite(source,1,pos+hlen+sizeof kernels,df); fclose(df); }
++      if (df) { fwrite(source,1,total,df); fclose(df); }
 +    }
 +    const char *override_path=getenv("BLOODSHOT_WGSL_OVERRIDE");
 +    if (override_path && override_path[0]) {
@@ -138,7 +131,7 @@ index 6b972be..e7929fe 100644
              (!seed || p->seed || (p->seed=bs_wgsl(g,source,"seed"))!=NULL) &&
              (!bake || p->bake || (p->bake=bs_wgsl(g,source,"bake"))!=NULL);
 diff --git a/src/linux/trace/gpu/film.wgsl.inc b/src/linux/trace/gpu/film.wgsl.inc
-index 5f65526..97d4667 100644
+index 053a106..0218819 100644
 --- a/src/linux/trace/gpu/film.wgsl.inc
 +++ b/src/linux/trace/gpu/film.wgsl.inc
 @@ -28,7 +28,7 @@ struct Object {
@@ -150,7 +143,7 @@ index 5f65526..97d4667 100644
  struct Pixel {
      total:vec4f, normalZ:vec4f, tintRough:vec4f,
      id:u32, samples:u32, second:f32, third:f32,
-@@ -68,7 +68,7 @@ fn draw(n:Net,dim:u32)->f32 {
+@@ -74,7 +74,7 @@ fn draw(n:Net,dim:u32)->f32 {
      if (dim>=96u) {axis=select(128u,dim-416u,dim>=512u);}
      if ((cam.mode&4u)!=0u || axis>=128u) {return number(hash32(n.seed+dim+0x9e3779b9u*n.sample));}
      let k=hash32(n.seed+dim);
@@ -160,10 +153,10 @@ index 5f65526..97d4667 100644
      v=(v+k)*((k>>16u)|1u);
      v^=v*0x05526c56u;
 diff --git a/src/package.blood b/src/package.blood
-index 73b7251..9a64a6a 100644
+index 1df3975..2100fa1 100644
 --- a/src/package.blood
 +++ b/src/package.blood
-@@ -16,7 +16,7 @@ Package {
+@@ -17,7 +17,7 @@ Package {
      ]
      ffi: .Some { value: Ffi {
          symbols: ["bloodshot_*"]

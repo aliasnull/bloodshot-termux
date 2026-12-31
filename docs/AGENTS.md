@@ -59,7 +59,7 @@ Termux (they run on the host Blood binary), run them from `upstream/`.
 ## Capabilities and constraints specific to this port
 
 - **Build/run is native Android ELF** (`/system/bin/linker64`, API 28+); there is no proot or
-  glibc. `scripts/setup-termux.sh` pins upstream Bloodshot and Blood 0.0.26 and applies
+  glibc. `scripts/setup-termux.sh` pins upstream Bloodshot and Blood 0.0.28 and applies
   `patches/`.
 - **2D/2.5D and audio** are fast enough for interactive iteration (build ~1–3 min, still ~1 s,
   lint seconds). See [RENDERING.md](RENDERING.md) for the time estimator.

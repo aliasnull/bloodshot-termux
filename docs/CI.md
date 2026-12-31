@@ -48,11 +48,12 @@ render step. The watcher therefore publishes **binaries**, not rendered videos.
 
 ### Pinned values in this repository
 
-- Upstream commit: `d4907bcc55dc0484dc63fcafeaeab30393fe9495` (`chore/bump-blood-0.0.26`,
-  Bloodshot 0.1.x on Blood 0.0.26) — set in `scripts/setup-termux.sh`.
-- Upstream tags released before that branch was merged (`v0.1.0`, `v0.1.1`) were built on
-  Blood 0.0.23; the first release of this port uses `v0.1.1` as the same tag as upstream with
-  the ported 0.0.26-branch code, and later upstream tags are mirrored automatically.
+- Upstream commit: `9fd005e930794e6c2ebf5377ba3843671902202c` (`chore/bump-blood-0.0.26`,
+  upstream PR #532: Bloodshot on Blood 0.0.28) — set in `scripts/setup-termux.sh`.
+- Upstream releases `v0.1.0`–`v0.1.2` were built on Blood 0.0.23, while this port bundles
+  Blood 0.0.28; the watcher skips those tags by Blood SHA (see the `plan` step). The first
+  release of this port uses `v0.1.1` with the ported bump-branch code; upstream tags built on
+  Blood 0.0.28 are mirrored automatically with the same tag.
 
 ### Limitations of the automation
 

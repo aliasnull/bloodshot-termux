@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <time.h>
 
 #ifndef RENAME_NOREPLACE
 #define RENAME_NOREPLACE (1 << 0)
@@ -20,6 +21,17 @@
 #if __ANDROID_API__ < 30
 int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
               unsigned int flags);
+#endif
+
+#if __ANDROID_API__ < 29
+/* bionic only exposes timespec_get() from API 29; used by src/linux/trace/vk. */
+#ifndef TIME_UTC
+#define TIME_UTC 1
+#endif
+static inline int timespec_get(struct timespec *ts, int base) {
+  if (!ts || base != TIME_UTC) return 0;
+  return clock_gettime(CLOCK_REALTIME, ts) == 0 ? base : 0;
+}
 #endif
 
 #endif

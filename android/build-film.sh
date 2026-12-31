@@ -4,7 +4,7 @@
 set -eu
 PROJ="${BLOODSHOT_PROJECT:-$(cd "$(dirname "$0")/.." && pwd)}"
 U="$PROJ/upstream"
-TC="$U/.toolchain/blood-0.0.26-5e39bf1df"
+TC="$U/.toolchain/blood-0.0.28-c3b7430d1"
 export BLOOD_STD_STORE="${BLOOD_STD_STORE:-$TC/bin/std-store}"
 export BLOOD_CC="${BLOOD_CC:-$PROJ/android/cc-wrap}"
 name="${1:?usage: build-film.sh <short-name> [entry] [output]}"

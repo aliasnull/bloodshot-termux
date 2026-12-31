@@ -2,7 +2,7 @@
 
 Everything renders on-device with `android/run-film.sh` (CPU renderer by default; no GPU
 needed for 2D/2.5D films). Numbers below are measured on the test device — Nothing/AIN065,
-Android 16, Snapdragon 8 Gen 1 (Adreno 730), 8 cores, Termux, Bloodshot 0.1.x (Blood 0.0.26,
+Android 16, Snapdragon 8 Gen 1 (Adreno 730), 8 cores, Termux, Bloodshot 0.1.x (Blood 0.0.28,
 bionic). Times vary with device, thermals and how much is cached.
 
 ## Quick reference

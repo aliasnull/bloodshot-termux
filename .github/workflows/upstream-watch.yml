@@ -51,7 +51,7 @@ jobs:
           set -euo pipefail
           # Only tags built on the same Blood version as this port are portable with the
           # bundled bionic compiler. Upstream releases built on another Blood version (e.g.
-          # v0.1.0..v0.1.2 on Blood 0.0.23 while the port uses 0.0.26) are skipped, not
+          # v0.1.0..v0.1.2 on Blood 0.0.23 while the port bundles another Blood) are skipped, not
           # failed — otherwise the watcher would open a patch issue for every old tag.
           PORT_BLOOD_SHA="$(sed -n 's/^BLOOD_SHA="\([0-9a-f]\{40\}\)".*/\1/p' scripts/setup-termux.sh | head -n1)"
           [ -n "$PORT_BLOOD_SHA" ] || { echo "could not read BLOOD_SHA from scripts/setup-termux.sh" >&2; exit 1; }
