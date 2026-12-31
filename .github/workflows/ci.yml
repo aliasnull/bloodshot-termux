@@ -27,7 +27,7 @@ jobs:
       - name: Patches apply cleanly to pinned upstream commit
         run: |
           set -euo pipefail
-          REF="$(command grep -oE 'BLOODSHOT_UPSTREAM_REF:-[0-9a-f]{40}' scripts/setup-termux.sh | cut -d: -f2)"
+          REF="$(command grep -oE 'BLOODSHOT_UPSTREAM_REF:-[0-9a-f]{40}' scripts/setup-termux.sh | sed 's/.*:-//')"
           echo "pinned upstream: $REF"
           mkdir -p upstream
           git -C upstream init -q
