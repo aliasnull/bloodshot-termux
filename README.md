@@ -89,12 +89,14 @@ build the same way: `bash android/build-film.sh celadon`.
   SHA-256 verified) and **seals `std-store` on the phone** with Termux clang. The stock Linux
   aarch64 bundle is only used by upstream's installer to stage the pinned `pkg/` snapshot,
   then replaced by the bionic compiler.
-- **Patches.** Only two changes are needed: the `linux: Link` host block must be `common:
-  Link` (Blood reads only `common` for android targets) in `src/package.blood` and in the
-  staged `pkg/ui/package.blood`; and the GPU tracer's WGSL tables are read through one flat
-  runtime array so Adreno's compiler does not drop trailing member offsets. Diagnostics env
-  vars (`BLOODSHOT_GPU_INFO`, `BLOODSHOT_DUMP_WGSL`, `BLOODSHOT_WGSL_OVERRIDE`) were added to
-  the Linux host while tracking that down. Everything else is upstream code unchanged.
+- **Patches.** Only two changes are needed: `src/package.blood`'s Linux host `Link` block
+  must be `common: Link` (Blood reads only `common` for android targets), and the `ui`
+  package's Linux sources are merged into its `common: Link` block (`pkg/ui/package.blood`,
+  which lives in the staged Blood snapshot, not in Bloodshot's git tree); plus the GPU
+  tracer's WGSL tables are read through one flat runtime array so Adreno's compiler does not
+  drop trailing member offsets. Diagnostics env vars (`BLOODSHOT_GPU_INFO`,
+  `BLOODSHOT_DUMP_WGSL`, `BLOODSHOT_WGSL_OVERRIDE`) were added to the Linux host while
+  tracking that down. Everything else is upstream code unchanged.
 - **Build.** `blood build --target android-arm64` drives NDK clang via `BLOOD_CC=android/cc-wrap`,
   which adds `$PREFIX` include/lib dirs, the wgpu-native v29.0.1.1 android-aarch64 archive
   (in `deps/wgpu-29/`), the compat shim and an rpath so binaries run straight from Termux.
