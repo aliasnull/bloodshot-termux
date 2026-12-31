@@ -21,9 +21,11 @@ UPSTREAM_REPO="${BLOODSHOT_UPSTREAM_REPO:-https://github.com/anomalyco/bloodshot
 UPSTREAM_REF="${BLOODSHOT_UPSTREAM_REF:-d4907bcc55dc0484dc63fcafeaeab30393fe9495}"
 UPSTREAM_BRANCH="${BLOODSHOT_UPSTREAM_BRANCH:-chore/bump-blood-0.0.26}"
 
-TC="$U/.toolchain/blood-0.0.26-5e39bf1df"
+BLOOD_SHA="5e39bf1df33b6f948a10ad29dc8060682bf0233d"   # anomalyco/blood tag v0.0.26
+BLOOD_VER="0.0.26"
+TC="$U/.toolchain/blood-${BLOOD_VER}-${BLOOD_SHA:0:9}"
 BT_REPO="patelakash007/Blood-Termux"
-BT_TAG="v0.0.26"
+BT_TAG="v${BLOOD_VER}"
 BT_BASE="https://github.com/$BT_REPO/releases/download/$BT_TAG"
 BLOOD_BIN_SHA="3340a7c73eb7e97260d87602f862f359abd0e709c88b416cd516c8add15a6823"
 BLOOD_STD_SRC_SHA="2396022ba959e5062ad7d5073a19d5ffe6bce9e8983f47e2b2a707a4cb33e8ca"

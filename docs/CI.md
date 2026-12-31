@@ -16,7 +16,10 @@ Runs on `ubuntu-24.04` (x86-64, ~1 min):
 Keeps the Termux port in step with upstream Bloodshot releases:
 
 1. **plan** — lists upstream `anomalyco/bloodshot` tags (`vX.Y.Z`), picks the newest one not
-   yet released in this repository (or the tag given in a manual dispatch).
+   yet released in this repository whose `scripts/BLOOD_SHA` matches the Blood version this
+   port bundles (`BLOOD_SHA` in `scripts/setup-termux.sh`), and skips tags built on another
+   Blood version (a manual dispatch can still force any tag). Skipped tags are noted in the
+   run summary; no issue is opened for them.
 2. **patch-check** — checks out that upstream tag and runs `scripts/apply-patches.sh`. If a
    patch no longer applies (upstream refactored the touched code), it opens/updates an issue
    instead of continuing.
@@ -55,6 +58,8 @@ render step. The watcher therefore publishes **binaries**, not rendered videos.
 
 - If upstream changes the files touched by `patches/`, the watcher stops and opens an issue;
   refreshing the patches is a manual step (`git apply -3`, resolve, regenerate).
+- Upstream releases built on a different Blood version than the port's bundled compiler are
+  skipped quietly until the port's `BLOOD_SHA`/bionic compiler are bumped to match.
 - The container build needs the arm64 runner label (`ubuntu-24.04-arm`, available for public
   repositories). On a private repository without arm64 runners, change `runs-on` to a
   self-hosted Termux runner or to `ubuntu-24.04` with QEMU (`docker/setup-qemu-action`), which

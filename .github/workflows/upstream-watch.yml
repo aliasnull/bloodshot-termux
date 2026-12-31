@@ -44,28 +44,54 @@ jobs:
       - uses: actions/checkout@v4
 
       - id: pick
-        name: Pick upstream tag not yet released here
+        name: Pick compatible upstream tag not yet released here
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # Only tags built on the same Blood version as this port are portable with the
+          # bundled bionic compiler. Upstream releases built on another Blood version (e.g.
+          # v0.1.0..v0.1.2 on Blood 0.0.23 while the port uses 0.0.26) are skipped, not
+          # failed — otherwise the watcher would open a patch issue for every old tag.
+          PORT_BLOOD_SHA="$(sed -n 's/^BLOOD_SHA="\([0-9a-f]\{40\}\)".*/\1/p' scripts/setup-termux.sh | head -n1)"
+          [ -n "$PORT_BLOOD_SHA" ] || { echo "could not read BLOOD_SHA from scripts/setup-termux.sh" >&2; exit 1; }
+          echo "port Blood SHA: $PORT_BLOOD_SHA"
           git ls-remote --tags "https://github.com/${UPSTREAM_REPO}.git" 'refs/tags/v*' \
             | awk '{print $2}' | sed 's#refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V > /tmp/upstream_tags.txt || true
           echo "upstream tags:"; cat /tmp/upstream_tags.txt || true
           WANT="${{ github.event.inputs.tag }}"
           TAG=""
+          SKIPPED=""
           if [ -n "$WANT" ]; then
             TAG="$WANT"
           else
             while read -r t; do
               [ -n "$t" ] || continue
-              if ! gh release view "$t" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-                TAG="$t"
+              if gh release view "$t" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                continue
               fi
+              TAG_BLOOD_SHA="$(curl -fsSL --retry 3 --connect-timeout 15 \
+                "https://raw.githubusercontent.com/${UPSTREAM_REPO}/${t}/scripts/BLOOD_SHA" 2>/dev/null \
+                | tr -d '[:space:]' || true)"
+              if [ "$TAG_BLOOD_SHA" != "$PORT_BLOOD_SHA" ]; then
+                echo "skip $t: upstream uses Blood ${TAG_BLOOD_SHA:0:9} (port uses ${PORT_BLOOD_SHA:0:9})"
+                SKIPPED="${SKIPPED}${t} (Blood ${TAG_BLOOD_SHA:0:9}) "
+                continue
+              fi
+              TAG="$t"
             done < /tmp/upstream_tags.txt
           fi
           if [ -z "$TAG" ]; then
-            echo "no new upstream tag"
+            echo "no compatible new upstream tag"
+            [ -z "$SKIPPED" ] || echo "skipped: $SKIPPED"
+            {
+              echo "### Upstream watcher"
+              echo
+              echo "No compatible new upstream tag."
+              if [ -n "$SKIPPED" ]; then
+                echo "Skipped (built on a different Blood version than this port, Blood ${PORT_BLOOD_SHA:0:9}): ${SKIPPED}"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
             echo "build=false" >> "$GITHUB_OUTPUT"
             echo "tag=" >> "$GITHUB_OUTPUT"
             echo "sha=" >> "$GITHUB_OUTPUT"
