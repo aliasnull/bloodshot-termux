@@ -16,8 +16,9 @@ compiles to a native Android ELF (`/system/bin/linker64`, API 28+) and renders o
 
 > [!WARNING]
 > **Bloodshot is early (`0.1.0`) and will change a lot, with no backward compatibility before
-> `1.0`.** It targets Blood `0.0.28`. This warning applies to this port too — it is the same
-> software, just built for Termux.
+> `1.0`.** It currently targets Blood `0.0.28` (the setup script resolves the Blood version
+> pinned by the upstream commit automatically). This warning applies to this port too — it is
+> the same software, just built for Termux.
 
 > [!NOTE]
 > **This is a port, not a fork.** All credit belongs to
@@ -96,8 +97,9 @@ Termux-specific workflow, commands and constraints.
 ## How the port works
 
 ```
- scripts/setup-termux.sh   fetch upstream commit -> stage pkg/ -> bionic Blood 0.0.28
-                           -> seal std-store on-device -> apply patches -> wgpu-native -> vkwrap
+ scripts/setup-termux.sh   fetch upstream commit -> resolve its Blood version -> stage pkg/
+                           -> matching bionic Blood -> seal std-store -> apply patches
+                           -> wgpu-native -> vkwrap
  android/cc-wrap           BLOOD_CC wrapper: Termux headers/libs, wgpu-29, android_compat shim
  android/android_compat.*  API-28 bionic shims (_GNU_SOURCE, renameat2 via syscall)
  android/vkwrap/           LD_PRELOAD Vulkan proxy: spirv-opt -O on large shaders (Adreno fix)
@@ -106,12 +108,15 @@ Termux-specific workflow, commands and constraints.
  upstream/                 upstream Bloodshot checkout + .toolchain (gitignored, fetched)
 ```
 
-- **Compiler.** Upstream's toolchain installer has no Android host, so the setup script uses
-  the unmodified Blood 0.0.28 compiler cross-built for Termux
-  ([patelakash007/Blood-Termux](https://github.com/patelakash007/Blood-Termux) `v0.0.28`,
-  SHA-256 verified) and **seals `std-store` on the phone** with Termux clang. The stock Linux
-  aarch64 bundle is only used by upstream's installer to stage the pinned `pkg/` snapshot,
-  then replaced by the bionic compiler.
+- **Compiler.** Upstream's toolchain installer has no Android host, so the setup script reads
+  the Blood version pinned by the upstream checkout (`scripts/BLOOD_SHA` /
+  `scripts/install-toolchain.sh`), downloads the matching unmodified compiler cross-built for
+  Termux from
+  [patelakash007/Blood-Termux](https://github.com/patelakash007/Blood-Termux) (checksums from
+  the release's `SHA256SUMS.txt`) and **seals `std-store` on the phone** with Termux clang.
+  The stock Linux aarch64 bundle is only used by upstream's installer to stage the pinned
+  `pkg/` snapshot, then replaced by the bionic compiler. Currently that is Blood `0.0.28`;
+  the upstream watcher detects new versions automatically.
 - **Patches.** Only two changes are needed: `src/package.blood`'s Linux host `Link` block
   must be `common: Link` (Blood reads only `common` for android targets), and the `ui`
   package's Linux sources are merged into its `common: Link` block (`pkg/ui/package.blood`,

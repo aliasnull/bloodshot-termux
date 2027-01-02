@@ -5,9 +5,13 @@
 #
 # What it does:
 #   1. Fetches the pinned upstream Bloodshot commit into upstream/.
-#   2. Runs upstream's install-toolchain.sh to stage pkg/ and the Blood 0.0.28 toolchain.
-#   3. Replaces the compiler with the bionic Blood 0.0.28 build (patelakash007/Blood-Termux
-#      v0.0.28), verifies its SHA-256 and seals std-store on the phone with Termux clang.
+#   2. Resolves the Blood version that upstream commit pins (scripts/BLOOD_SHA +
+#      scripts/install-toolchain.sh) and runs upstream's install-toolchain.sh to stage
+#      pkg/ and the stock Linux toolchain for that version.
+#   3. Replaces the compiler with the matching bionic Blood build from
+#      patelakash007/Blood-Termux (auto-detected from the upstream Blood version),
+#      verifies SHA-256 against the release's SHA256SUMS.txt and seals std-store on
+#      the phone with Termux clang.
 #   4. Applies patches/*.patch (the minimal changes needed for bionic / Termux).
 #   5. Downloads wgpu-native v29.0.1.1 for android-aarch64 into deps/wgpu-29.
 #   6. Builds the Vulkan shader-optimizer proxy (android/vkwrap/libvkwrap.so).
@@ -21,14 +25,8 @@ UPSTREAM_REPO="${BLOODSHOT_UPSTREAM_REPO:-https://github.com/anomalyco/bloodshot
 UPSTREAM_REF="${BLOODSHOT_UPSTREAM_REF:-9fd005e930794e6c2ebf5377ba3843671902202c}"
 UPSTREAM_BRANCH="${BLOODSHOT_UPSTREAM_BRANCH:-chore/bump-blood-0.0.26}"
 
-BLOOD_SHA="c3b7430d145ebedb7248e0b92a86780d14c8c211"   # anomalyco/blood tag v0.0.28
-BLOOD_VER="0.0.28"
-TC="$U/.toolchain/blood-${BLOOD_VER}-${BLOOD_SHA:0:9}"
-BT_REPO="patelakash007/Blood-Termux"
-BT_TAG="v${BLOOD_VER}"
-BT_BASE="https://github.com/$BT_REPO/releases/download/$BT_TAG"
-BLOOD_BIN_SHA="8f809e78066bfb323273af1abaf8515c7b836fab67a7338f9538b831dc52f7e8"
-BLOOD_STD_SRC_SHA="7f071719e87b92d477b7b95d97f03b441f511af1c1d13cfa8af5b27dbb6da106"
+BLOOD_REPO="${BLOODSHOT_BLOOD_REPO:-https://github.com/anomalyco/blood.git}"
+BT_REPO="${BLOODSHOT_BT_REPO:-patelakash007/Blood-Termux}"
 
 WGPU_URL="${BLOODSHOT_WGPU_URL:-https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-android-aarch64-release.zip}"
 WGPU_SHA="721741f1b05a20c1738166bedf7a5efb2ba4b382da689526d3fc33de22bdd573"
@@ -63,27 +61,60 @@ if [ "$(git -C "$U" rev-parse HEAD 2>/dev/null || true)" != "$UPSTREAM_REF" ]; t
     || git -C "$U" checkout -q --detach FETCH_HEAD
 fi
 
-# 2. Stage pkg/ and the stock Blood 0.0.28 toolchain (upstream installer handles the
-#    Linux aarch64 bundle + pkg/ snapshot; the compiler is replaced in step 3).
+# 1b. Resolve the Blood version pinned by this upstream checkout.
+BLOOD_SHA="$(tr -d '[:space:]' < "$U/scripts/BLOOD_SHA" 2>/dev/null || true)"
+[ -n "$BLOOD_SHA" ] || die "upstream checkout has no scripts/BLOOD_SHA"
+BLOOD_VER="$(sed -n 's/^VER="\([0-9][^"]*\)".*/\1/p' "$U/scripts/install-toolchain.sh" 2>/dev/null | head -n1)"
+if [ -z "$BLOOD_VER" ]; then
+  say "resolving Blood version for ${BLOOD_SHA:0:9} from Blood tags..."
+  BLOOD_VER="$(git ls-remote --tags "$BLOOD_REPO" 'refs/tags/v*' \
+    | awk -v sha="$BLOOD_SHA" '{ ref=$2; sub("refs/tags/","",ref); sub(/\^\{\}$/,"",ref); if ($1==sha && ref ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) { v=ref; sub(/^v/,"",v); print v } }' \
+    | sort -V | tail -n1 || true)"
+fi
+[ -n "$BLOOD_VER" ] || die "could not resolve Blood version for ${BLOOD_SHA:0:9}"
+TC="$U/.toolchain/blood-${BLOOD_VER}-${BLOOD_SHA:0:9}"
+say "upstream pins Blood ${BLOOD_VER} (${BLOOD_SHA:0:9})"
+
+# 2. Stage pkg/ and the stock Linux toolchain for that Blood version (upstream installer
+#    handles the Linux aarch64 bundle + pkg/ snapshot; the compiler is replaced next).
 if [ ! -f "$U/pkg/ui/package.blood" ] || [ ! -x "$TC/bin/blood" ]; then
-  say "staging upstream pkg/ and toolchain (one-time download)..."
+  say "staging upstream pkg/ and Blood ${BLOOD_VER} toolchain (one-time download)..."
   ( cd "$U" && bash scripts/install-toolchain.sh )
 fi
+if [ ! -d "$TC" ]; then
+  TC="$(ls -d "$U/.toolchain/blood-${BLOOD_VER}-"* 2>/dev/null | head -n1 || true)"
+fi
+[ -n "$TC" ] && [ -d "$TC" ] || die "upstream install-toolchain.sh did not stage a Blood ${BLOOD_VER} toolchain"
 
-# 3. Bionic Blood 0.0.28 compiler + on-phone std-store seal.
+# 3. Matching bionic Blood compiler from patelakash007/Blood-Termux + on-phone std-store seal.
+BT_TAG="v${BLOOD_VER}"
+BT_BASE="https://github.com/${BT_REPO}/releases/download/${BT_TAG}"
+mkdir -p "$TMP/bt"
+say "fetching ${BT_REPO} ${BT_TAG} checksums..."
+curl -fsSL --retry 3 -o "$TMP/bt/SHA256SUMS.txt" "$BT_BASE/SHA256SUMS.txt" \
+  || die "no ${BT_REPO} release ${BT_TAG} (bionic Blood ${BLOOD_VER} not published yet?)"
+expected_sha() {
+  awk -v n="$1" '{ sub(/\r$/, ""); f=$2; sub(/^\*/, "", f); if (f == n) { print $1; exit } }' "$TMP/bt/SHA256SUMS.txt"
+}
+BLOOD_BIN_SHA="$(expected_sha blood-android-arm64)"
+STD_SRC_NAME="blood-std-src-${BT_TAG}.tar.gz"
+BLOOD_STD_SRC_SHA="$(expected_sha "$STD_SRC_NAME")"
+[ -n "$BLOOD_BIN_SHA" ] || die "SHA256SUMS.txt has no blood-android-arm64 entry"
+[ -n "$BLOOD_STD_SRC_SHA" ] || die "SHA256SUMS.txt has no ${STD_SRC_NAME} entry"
+
 mkdir -p "$TC/bin"
 if [ "$(sha_of "$TC/bin/blood" 2>/dev/null || true)" != "$BLOOD_BIN_SHA" ]; then
-  say "installing Blood 0.0.28 bionic compiler..."
+  say "installing Blood ${BLOOD_VER} bionic compiler..."
   curl -fsSL --retry 3 -o "$TMP/blood-android-arm64" "$BT_BASE/blood-android-arm64"
   [ "$(sha_of "$TMP/blood-android-arm64")" = "$BLOOD_BIN_SHA" ] || die "blood-android-arm64 checksum mismatch"
   install -m 755 "$TMP/blood-android-arm64" "$TC/bin/blood"
 fi
 if [ ! -f "$TC/bin/.bionic-sealed" ]; then
   say "sealing Blood std-store on-device with Termux clang (takes ~1-2 min)..."
-  curl -fsSL --retry 3 -o "$TMP/blood-std-src.tar.gz" "$BT_BASE/blood-std-src-$BT_TAG.tar.gz"
-  [ "$(sha_of "$TMP/blood-std-src.tar.gz")" = "$BLOOD_STD_SRC_SHA" ] || die "blood-std-src checksum mismatch"
+  curl -fsSL --retry 3 -o "$TMP/$STD_SRC_NAME" "$BT_BASE/$STD_SRC_NAME"
+  [ "$(sha_of "$TMP/$STD_SRC_NAME")" = "$BLOOD_STD_SRC_SHA" ] || die "blood std-src checksum mismatch"
   mkdir -p "$TMP/std-src"
-  tar -xzf "$TMP/blood-std-src.tar.gz" -C "$TMP/std-src"
+  tar -xzf "$TMP/$STD_SRC_NAME" -C "$TMP/std-src"
   rm -rf "$TC/bin/std-store.new"
   ( cd "$TMP/std-src" && BLOOD_JOBS="${BLOOD_JOBS:-4}" BLOOD_CC="$(command -v clang)" \
       "$TC/bin/blood" build --std-store "$TC/bin/std-store.new" )

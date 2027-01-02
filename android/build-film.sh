@@ -4,7 +4,15 @@
 set -eu
 PROJ="${BLOODSHOT_PROJECT:-$(cd "$(dirname "$0")/.." && pwd)}"
 U="$PROJ/upstream"
-TC="$U/.toolchain/blood-0.0.28-c3b7430d1"
+TC="${BLOODSHOT_TOOLCHAIN_DIR:-}"
+if [ -z "$TC" ] && [ -f "$U/scripts/BLOOD_SHA" ]; then
+  BSHA="$(tr -d '[:space:]' < "$U/scripts/BLOOD_SHA")"
+  TC="$(ls -d "$U/.toolchain/blood-"*"-${BSHA:0:9}" 2>/dev/null | sort -V | tail -n1 || true)"
+fi
+if [ -z "$TC" ]; then
+  TC="$(ls -d "$U/.toolchain/blood-"* 2>/dev/null | sort -V | tail -n1 || true)"
+fi
+[ -n "$TC" ] || { echo "build-film.sh: no toolchain under $U/.toolchain (run scripts/setup-termux.sh)" >&2; exit 1; }
 export BLOOD_STD_STORE="${BLOOD_STD_STORE:-$TC/bin/std-store}"
 export BLOOD_CC="${BLOOD_CC:-$PROJ/android/cc-wrap}"
 name="${1:?usage: build-film.sh <short-name> [entry] [output]}"

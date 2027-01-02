@@ -1,13 +1,17 @@
 name: Upstream watcher
 
-# Watches anomalyco/bloodshot release tags. When upstream publishes a new vX.Y.Z tag:
-#   1. applies patches/ to that tag and checks they apply cleanly,
-#   2. builds the Termux (android-arm64, bionic) binaries inside a native arm64
+# Watches anomalyco/bloodshot release tags. When upstream publishes a new vX.Y.Z tag
+# (newer than the skipped baseline v0.1.2):
+#   1. resolves the Blood version the tag pins and checks that patelakash007/Blood-Termux
+#      publishes a matching bionic compiler (setup-termux.sh downloads it automatically),
+#   2. applies patches/ to that tag and checks they apply cleanly,
+#   3. builds the Termux (android-arm64, bionic) binaries inside a native arm64
 #      termux/termux-docker container with the same scripts a phone uses,
-#   3. bumps the pinned upstream commit in scripts/setup-termux.sh,
-#   4. publishes a GitHub Release with the SAME tag as upstream (vX.Y.Z) carrying the
+#   4. bumps the pinned upstream commit in scripts/setup-termux.sh,
+#   5. publishes a GitHub Release with the SAME tag as upstream (vX.Y.Z) carrying the
 #      android-arm64 binaries + patch bundle + checksums.
-# If patching or building fails, it opens (or updates) an issue instead of releasing.
+# If patching or building fails (e.g. patches need a refresh for the new source), it opens
+# (or updates) an issue instead of releasing.
 
 on:
   schedule:
@@ -40,68 +44,90 @@ jobs:
       tag: ${{ steps.pick.outputs.tag }}
       sha: ${{ steps.pick.outputs.sha }}
       build: ${{ steps.pick.outputs.build }}
+      blood_ver: ${{ steps.pick.outputs.blood_ver }}
     steps:
       - uses: actions/checkout@v4
 
       - id: pick
-        name: Pick compatible upstream tag not yet released here
+        name: Pick newest upstream tag to port
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Upstream v0.1.0-v0.1.2 are built on Blood 0.0.23, for which no bionic compiler
+          # exists; the port starts at v0.1.1 (bump-branch code) and skips through v0.1.2.
+          SKIP_THROUGH_TAG: "v0.1.2"
         run: |
           set -euo pipefail
-          # Only tags built on the same Blood version as this port are portable with the
-          # bundled bionic compiler. Upstream releases built on another Blood version (e.g.
-          # v0.1.0..v0.1.2 on Blood 0.0.23 while the port bundles another Blood) are skipped, not
-          # failed — otherwise the watcher would open a patch issue for every old tag.
-          PORT_BLOOD_SHA="$(sed -n 's/^BLOOD_SHA="\([0-9a-f]\{40\}\)".*/\1/p' scripts/setup-termux.sh | head -n1)"
-          [ -n "$PORT_BLOOD_SHA" ] || { echo "could not read BLOOD_SHA from scripts/setup-termux.sh" >&2; exit 1; }
-          echo "port Blood SHA: $PORT_BLOOD_SHA"
           git ls-remote --tags "https://github.com/${UPSTREAM_REPO}.git" 'refs/tags/v*' \
             | awk '{print $2}' | sed 's#refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V > /tmp/upstream_tags.txt || true
           echo "upstream tags:"; cat /tmp/upstream_tags.txt || true
           WANT="${{ github.event.inputs.tag }}"
           TAG=""
-          SKIPPED=""
           if [ -n "$WANT" ]; then
             TAG="$WANT"
           else
             while read -r t; do
               [ -n "$t" ] || continue
-              if gh release view "$t" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              # Ignore tags at or before the baseline (already skipped / ported).
+              if [ "$(printf '%s\n%s\n' "$SKIP_THROUGH_TAG" "$t" | sort -V | tail -n1)" != "$t" ] || [ "$t" = "$SKIP_THROUGH_TAG" ]; then
                 continue
               fi
-              TAG_BLOOD_SHA="$(curl -fsSL --retry 3 --connect-timeout 15 \
-                "https://raw.githubusercontent.com/${UPSTREAM_REPO}/${t}/scripts/BLOOD_SHA" 2>/dev/null \
-                | tr -d '[:space:]' || true)"
-              if [ "$TAG_BLOOD_SHA" != "$PORT_BLOOD_SHA" ]; then
-                echo "skip $t: upstream uses Blood ${TAG_BLOOD_SHA:0:9} (port uses ${PORT_BLOOD_SHA:0:9})"
-                SKIPPED="${SKIPPED}${t} (Blood ${TAG_BLOOD_SHA:0:9}) "
+              if gh release view "$t" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
                 continue
               fi
               TAG="$t"
             done < /tmp/upstream_tags.txt
           fi
           if [ -z "$TAG" ]; then
-            echo "no compatible new upstream tag"
-            [ -z "$SKIPPED" ] || echo "skipped: $SKIPPED"
+            echo "no new upstream tag"
+            { echo "### Upstream watcher"; echo; echo "No new upstream tag above ${SKIP_THROUGH_TAG}."; } >> "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "sha=" >> "$GITHUB_OUTPUT"
+            echo "blood_ver=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Resolve the Blood version this upstream tag pins (scripts/install-toolchain.sh VER,
+          # falling back to matching scripts/BLOOD_SHA against anomalyco/blood tags).
+          BLOOD_VER="$(curl -fsSL --retry 3 --connect-timeout 15 \
+            "https://raw.githubusercontent.com/${UPSTREAM_REPO}/${TAG}/scripts/install-toolchain.sh" 2>/dev/null \
+            | sed -n 's/^VER="\([0-9][^"]*\)".*/\1/p' | head -n1 || true)"
+          if [ -z "$BLOOD_VER" ]; then
+            BLOOD_SHA="$(curl -fsSL --retry 3 --connect-timeout 15 \
+              "https://raw.githubusercontent.com/${UPSTREAM_REPO}/${TAG}/scripts/BLOOD_SHA" 2>/dev/null \
+              | tr -d '[:space:]' || true)"
+            BLOOD_VER="$(git ls-remote --tags https://github.com/anomalyco/blood.git 'refs/tags/v*' \
+              | awk -v sha="$BLOOD_SHA" '{ ref=$2; sub("refs/tags/","",ref); sub(/\^\{\}$/,"",ref); if ($1==sha && ref ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) { v=ref; sub(/^v/,"",v); print v } }' \
+              | sort -V | tail -n1 || true)"
+          fi
+          if [ -z "$BLOOD_VER" ]; then
+            echo "cannot resolve the Blood version required by $TAG" >&2
+            exit 1
+          fi
+          echo "$TAG requires Blood $BLOOD_VER"
+          # The matching bionic compiler must exist on patelakash007/Blood-Termux. If it is not
+          # published yet, skip quietly and retry on the next run.
+          BT_BASE="https://github.com/patelakash007/Blood-Termux/releases/download/v${BLOOD_VER}"
+          if ! curl -fsSL --retry 3 --connect-timeout 15 -o /tmp/bt-sums.txt "${BT_BASE}/SHA256SUMS.txt" 2>/dev/null \
+              || ! grep -q 'blood-android-arm64' /tmp/bt-sums.txt \
+              || ! grep -q "blood-std-src-v${BLOOD_VER}.tar.gz" /tmp/bt-sums.txt; then
+            echo "skip $TAG: bionic Blood ${BLOOD_VER} is not published on Blood-Termux yet"
             {
               echo "### Upstream watcher"
               echo
-              echo "No compatible new upstream tag."
-              if [ -n "$SKIPPED" ]; then
-                echo "Skipped (built on a different Blood version than this port, Blood ${PORT_BLOOD_SHA:0:9}): ${SKIPPED}"
-              fi
+              echo "Skipped \`${TAG}\`: it requires Blood ${BLOOD_VER}, which patelakash007/Blood-Termux has not published yet. Will retry on the next run."
             } >> "$GITHUB_STEP_SUMMARY"
             echo "build=false" >> "$GITHUB_OUTPUT"
             echo "tag=" >> "$GITHUB_OUTPUT"
             echo "sha=" >> "$GITHUB_OUTPUT"
+            echo "blood_ver=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           SHA="$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" "refs/tags/${TAG}^{}" | awk '{print $1}' | head -n1)"
           [ -n "$SHA" ] || SHA="$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" "refs/tags/${TAG}" | awk '{print $1}' | head -n1)"
-          echo "picked $TAG ($SHA)"
+          echo "picked $TAG ($SHA), Blood $BLOOD_VER"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "blood_ver=$BLOOD_VER" >> "$GITHUB_OUTPUT"
           echo "build=true" >> "$GITHUB_OUTPUT"
 
   patch-check:
@@ -248,6 +274,7 @@ jobs:
             echo "Unofficial **Termux (android-arm64, bionic)** port of upstream Bloodshot [\`${TAG}\`](https://github.com/${UPSTREAM_REPO}/releases/tag/${TAG})."
             echo
             echo "This is a port, not a fork: source = upstream \`${TAG}\` (\`${SHA}\`) + \`patches/\` (only the changes Termux/bionic needs)."
+            echo "Built with bionic Blood ${{ needs.plan.outputs.blood_ver }} (auto-detected from the upstream tag)."
             echo "Release tag mirrors the upstream release tag."
             echo
             echo "### Binaries (android-arm64, \`/system/bin/linker64\`, API 28+)"

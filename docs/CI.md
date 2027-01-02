@@ -15,11 +15,14 @@ Runs on `ubuntu-24.04` (x86-64, ~1 min):
 
 Keeps the Termux port in step with upstream Bloodshot releases:
 
-1. **plan** — lists upstream `anomalyco/bloodshot` tags (`vX.Y.Z`), picks the newest one not
-   yet released in this repository whose `scripts/BLOOD_SHA` matches the Blood version this
-   port bundles (`BLOOD_SHA` in `scripts/setup-termux.sh`), and skips tags built on another
-   Blood version (a manual dispatch can still force any tag). Skipped tags are noted in the
-   run summary; no issue is opened for them.
+1. **plan** — lists upstream `anomalyco/bloodshot` tags (`vX.Y.Z`), ignores tags at or before
+   the baseline (`v0.1.2`, built on Blood 0.0.23) and tags already released here, and picks
+   the newest remaining tag. It resolves the Blood version that tag pins
+   (`scripts/install-toolchain.sh` `VER`, falling back to `scripts/BLOOD_SHA`) and checks
+   that `patelakash007/Blood-Termux` publishes a matching bionic release; if not yet
+   published it skips quietly and retries on the next run. `scripts/setup-termux.sh`
+   downloads that matching compiler automatically, so no manual Blood bump is needed
+   unless the new source breaks `patches/`. A manual dispatch can force a specific tag.
 2. **patch-check** — checks out that upstream tag and runs `scripts/apply-patches.sh`. If a
    patch no longer applies (upstream refactored the touched code), it opens/updates an issue
    instead of continuing.
@@ -50,17 +53,23 @@ render step. The watcher therefore publishes **binaries**, not rendered videos.
 
 - Upstream commit: `9fd005e930794e6c2ebf5377ba3843671902202c` (`chore/bump-blood-0.0.26`,
   upstream PR #532: Bloodshot on Blood 0.0.28) — set in `scripts/setup-termux.sh`.
-- Upstream releases `v0.1.0`–`v0.1.2` were built on Blood 0.0.23, while this port bundles
-  Blood 0.0.28; the watcher skips those tags by Blood SHA (see the `plan` step). The first
-  release of this port uses `v0.1.1` with the ported bump-branch code; upstream tags built on
-  Blood 0.0.28 are mirrored automatically with the same tag.
+- Upstream releases `v0.1.0`–`v0.1.2` were built on Blood 0.0.23, for which no bionic
+  compiler exists; they are skipped by design (baseline `SKIP_THROUGH_TAG: v0.1.2` in the
+  watcher). The first release of this port uses `v0.1.1` with the ported bump-branch code;
+  `v0.1.2` is intentionally skipped, and later upstream tags are mirrored automatically with
+  the same tag, using the Blood version that tag pins.
 
 ### Limitations of the automation
 
 - If upstream changes the files touched by `patches/`, the watcher stops and opens an issue;
   refreshing the patches is a manual step (`git apply -3`, resolve, regenerate).
-- Upstream releases built on a different Blood version than the port's bundled compiler are
-  skipped quietly until the port's `BLOOD_SHA`/bionic compiler are bumped to match.
+- `scripts/setup-termux.sh` and `android/build-film.sh` resolve the Blood version from the
+  upstream checkout (`scripts/BLOOD_SHA` / `scripts/install-toolchain.sh`), and the watcher
+  downloads the matching bionic compiler from Blood-Termux automatically. If Blood-Termux
+  has not published that version yet, the watcher skips the tag and retries later.
+- Blood API changes in a new upstream tag can still require a refresh of `patches/` or
+  `android/android_compat.h`; the watcher then fails at patch-check/build and opens an issue
+  for the manual fix.
 - The container build needs the arm64 runner label (`ubuntu-24.04-arm`, available for public
   repositories). On a private repository without arm64 runners, change `runs-on` to a
   self-hosted Termux runner or to `ubuntu-24.04` with QEMU (`docker/setup-qemu-action`), which

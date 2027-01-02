@@ -4,7 +4,8 @@ Native Termux (android-arm64, bionic libc, Android 9 / API 28+) build of Bloodsh
 No proot, no glibc-runner, no root, no `su`/`adb`/Shizuku.
 
 Tested on: Nothing/AIN065, Android 16 (SDK 36), arm64-v8a, Termux prefix
-`/data/user/0/ai.antigem/files/usr`, clang 21.1.8, Blood 0.0.28 bionic compiler.
+`/data/user/0/ai.antigem/files/usr`, clang 21.1.8, Blood 0.0.28 bionic compiler (setup
+resolves the Blood version from the pinned upstream commit automatically).
 
 ## 1. Packages
 
@@ -34,11 +35,14 @@ bash scripts/setup-termux.sh
 
 1. Fetches the pinned upstream Bloodshot commit (`9fd005e`, the Blood 0.0.28 branch) into
    `upstream/`.
-2. Runs upstream's `scripts/install-toolchain.sh` to stage the workspace `pkg/` snapshot and
-   the Blood 0.0.28 bundle (it supports Linux aarch64; the compiler is replaced next).
-3. Installs the **bionic** Blood 0.0.28 compiler from
-   [patelakash007/Blood-Termux v0.0.28](https://github.com/patelakash007/Blood-Termux/releases/tag/v0.0.28)
-   (SHA-256 verified) and **seals `std-store` on-device** with Termux clang:
+2. Resolves the Blood version that upstream commit pins (`scripts/BLOOD_SHA` +
+   `scripts/install-toolchain.sh`) and runs upstream's `scripts/install-toolchain.sh` to
+   stage the workspace `pkg/` snapshot and the stock Blood 0.0.28 bundle (it supports Linux
+   aarch64; the compiler is replaced next).
+3. Downloads the matching **bionic** Blood compiler from
+   [patelakash007/Blood-Termux](https://github.com/patelakash007/Blood-Termux) (currently
+   `v0.0.28`; version and SHA-256 are read from that release's `SHA256SUMS.txt`) and **seals
+   `std-store` on-device** with Termux clang:
    `blood build --std-store <dir>` over the release's `blood-std-src` (~1–2 min).
 4. Applies [`patches/`](../patches/README.md) to `upstream/` (the `linux: Link` →
    `common: Link` switch, Adreno WGSL table fix, GPU diagnostics).
